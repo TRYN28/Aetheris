@@ -19,6 +19,7 @@ import org.bukkit.plugin.SimpleServicesManager;
 import org.bukkit.plugin.java.JavaPluginLoader;
 import org.bukkit.plugin.messaging.StandardMessenger;
 import org.bukkit.scheduler.BukkitScheduler;
+import org.bukkit.scoreboard.ScoreboardManager;
 
 import java.io.File;
 import java.lang.reflect.Proxy;
@@ -35,6 +36,7 @@ public class HybridServer {
     private final BukkitScheduler schedulerProxy = scheduler.asProxy();
     private final SimpleServicesManager servicesManager = new SimpleServicesManager();
     private final StandardMessenger messenger = new StandardMessenger();
+    private final ScoreboardManager scoreboardManager = HybridWrappers.createScoreboardManager();
     private final ConsoleCommandSender consoleSender;
     private final Server serverProxy;
     private final SimpleCommandMap commandMap;
@@ -130,6 +132,7 @@ public class HybridServer {
                     case "getGlobalRegionScheduler" -> scheduler.asGlobalRegionSchedulerProxy();
                     case "getAsyncScheduler" -> scheduler.asAsyncSchedulerProxy();
                     case "getServicesManager" -> servicesManager;
+                    case "getScoreboardManager" -> scoreboardManager;
                     case "getMessenger" -> messenger;
                     case "getConsoleSender" -> consoleSender;
                     case "getUnsafe" -> HybridWrappers.createUnsafeValues();

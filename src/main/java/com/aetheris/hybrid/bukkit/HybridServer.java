@@ -40,7 +40,13 @@ public class HybridServer {
         this.mcServer = mcServer;
         this.consoleSender = HybridWrappers.createConsoleSender(mcServer);
         this.serverProxy = createServerProxy();
-        Bukkit.setServer(this.serverProxy);
+        ClassLoader prevCl = Thread.currentThread().getContextClassLoader();
+        try {
+            Thread.currentThread().setContextClassLoader(HybridServer.class.getClassLoader());
+            Bukkit.setServer(this.serverProxy);
+        } finally {
+            Thread.currentThread().setContextClassLoader(prevCl);
+        }
 
         this.commandMap = new SimpleCommandMap(this.serverProxy, new ConcurrentHashMap<>());
         this.pluginManager = new SimplePluginManager(this.serverProxy, this.commandMap);

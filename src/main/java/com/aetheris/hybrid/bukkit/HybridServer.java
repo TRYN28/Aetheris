@@ -1,16 +1,30 @@
 package com.aetheris.hybrid.bukkit;
 
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import org.bukkit.BanList;
 import org.bukkit.Bukkit;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.Server;
 import org.bukkit.Warning;
+import org.bukkit.boss.BarColor;
+import org.bukkit.boss.BarStyle;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemFactory;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.bukkit.plugin.PluginManager;
@@ -24,7 +38,9 @@ import org.bukkit.scoreboard.ScoreboardManager;
 import java.io.File;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
@@ -37,6 +53,7 @@ public class HybridServer {
     private final SimpleServicesManager servicesManager = new SimpleServicesManager();
     private final StandardMessenger messenger = new StandardMessenger();
     private final ScoreboardManager scoreboardManager = HybridWrappers.createScoreboardManager();
+    private final ItemFactory itemFactory = HybridMetaAndData.createItemFactory();
     private final ConsoleCommandSender consoleSender;
     private final Server serverProxy;
     private final SimpleCommandMap commandMap;
@@ -94,6 +111,37 @@ public class HybridServer {
         } finally {
             Thread.currentThread().setContextClassLoader(prevCl);
         }
+        registerBrigadierCommands();
+    }
+
+    public void registerBrigadierCommands() {
+        CommandDispatcher<CommandSourceStack> dispatcher = mcServer.getCommands().getDispatcher();
+        for (Command cmd : commandMap.getCommands()) {
+            registerSingleBrigadier(dispatcher, cmd.getName());
+            for (String alias : cmd.getAliases()) {
+                registerSingleBrigadier(dispatcher, alias);
+            }
+        }
+    }
+
+    private void registerSingleBrigadier(CommandDispatcher<CommandSourceStack> dispatcher, String label) {
+        if (label == null || label.isBlank()) return;
+        String clean = label.toLowerCase();
+        if (dispatcher.getRoot().getChild(clean) != null) return;
+        dispatcher.register(
+                Commands.literal(clean)
+                        .executes(ctx -> dispatchBrigadier(ctx.getSource(), clean))
+                        .then(Commands.argument("args", StringArgumentType.greedyString())
+                                .executes(ctx -> dispatchBrigadier(ctx.getSource(),
+                                        clean + " " + StringArgumentType.getString(ctx, "args"))))
+        );
+    }
+
+    private int dispatchBrigadier(CommandSourceStack source, String commandLine) {
+        CommandSender sender = source.getEntity() instanceof ServerPlayer sp
+                ? HybridWrappers.wrapPlayer(sp)
+                : consoleSender;
+        return commandMap.dispatch(sender, commandLine) ? 1 : 0;
     }
 
     private void enableByOrder(Plugin[] plugins, PluginLoadOrder order) {
@@ -133,11 +181,65 @@ public class HybridServer {
                     case "getAsyncScheduler" -> scheduler.asAsyncSchedulerProxy();
                     case "getServicesManager" -> servicesManager;
                     case "getScoreboardManager" -> scoreboardManager;
+                    case "getItemFactory" -> itemFactory;
                     case "getMessenger" -> messenger;
                     case "getConsoleSender" -> consoleSender;
                     case "getUnsafe" -> HybridWrappers.createUnsafeValues();
                     case "getWarningState" -> Warning.WarningState.DEFAULT;
                     case "spigot" -> spigotProxy;
+                    case "dispatchCommand" -> {
+                        if (args != null && args.length >= 2 && args[0] instanceof CommandSender sender && args[1] instanceof String cmd) {
+                            if (commandMap.dispatch(sender, cmd)) yield true;
+                            mcServer.getCommands().performPrefixedCommand(mcServer.createCommandSourceStack(), cmd);
+                            yield true;
+                        }
+                        yield false;
+                    }
+                    case "createInventory" -> {
+                        InventoryHolder holder = args != null && args.length >= 1 && args[0] instanceof InventoryHolder h ? h : null;
+                        int size = 27;
+                        InventoryType type = InventoryType.CHEST;
+                        if (args != null && args.length >= 2) {
+                            if (args[1] instanceof Number n) size = n.intValue();
+                            else if (args[1] instanceof InventoryType it) {
+                                type = it;
+                                size = it.getDefaultSize();
+                            }
+                        }
+                        yield HybridMetaAndData.createVirtualInventory(holder, size, type);
+                    }
+                    case "createBossBar" -> {
+                        String title = args != null && args.length >= 1 && args[0] instanceof String s ? s : "";
+                        BarColor color = args != null && args.length >= 2 && args[1] instanceof BarColor c ? c : BarColor.PURPLE;
+                        BarStyle style = args != null && args.length >= 3 && args[2] instanceof BarStyle st ? st : BarStyle.SOLID;
+                        yield HybridMetaAndData.createBossBar(title, color, style);
+                    }
+                    case "getOfflinePlayer" -> {
+                        if (args != null && args.length == 1) {
+                            if (args[0] instanceof UUID u) yield HybridMetaAndData.createOfflinePlayer(mcServer, u, null);
+                            if (args[0] instanceof String s) yield HybridMetaAndData.createOfflinePlayer(mcServer, null, s);
+                        }
+                        yield null;
+                    }
+                    case "getOfflinePlayers" -> mcServer.getPlayerList().getPlayers().stream()
+                            .map(sp -> HybridMetaAndData.createOfflinePlayer(mcServer, sp.getUUID(), sp.getScoreboardName()))
+                            .toArray(OfflinePlayer[]::new);
+                    case "getBanList" -> HybridMetaAndData.getBanList(
+                            args != null && args.length >= 1 && args[0] instanceof BanList.Type t ? t : BanList.Type.NAME);
+                    case "getOperators", "getWhitelistedPlayers", "getBannedPlayers" -> new HashSet<OfflinePlayer>();
+                    case "createPlayerProfile" -> {
+                        UUID id = args != null && args.length >= 1 && args[0] instanceof UUID u ? u : null;
+                        String name = args != null && args.length >= 2 && args[1] instanceof String s ? s : null;
+                        yield HybridMetaAndData.createPlayerProfile(id, name, null);
+                    }
+                    case "getOnlineMode" -> mcServer.usesAuthentication();
+                    case "getPort" -> mcServer.getPort();
+                    case "getIp" -> mcServer.getLocalIp() != null ? mcServer.getLocalIp() : "";
+                    case "getMotd" -> mcServer.getMotd();
+                    case "getWorldContainer" -> new File(".");
+                    case "getTPS" -> new double[]{20.0, 20.0, 20.0};
+                    case "getAverageTickTime" -> (double) mcServer.getCurrentSmoothedTickTime();
+                    case "shutdown" -> { mcServer.halt(false); yield null; }
                     case "isPrimaryThread" -> Thread.currentThread() == mcServer.getRunningThread();
                     case "getOnlinePlayers" -> mcServer.getPlayerList().getPlayers().stream()
                             .map(HybridWrappers::wrapPlayer).toList();

@@ -1,23 +1,37 @@
 package com.aetheris.hybrid.bukkit;
 
+import com.destroystokyo.paper.profile.PlayerProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.SimpleMenuProvider;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.Difficulty;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.UnsafeValues;
 import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
+import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.scoreboard.DisplaySlot;
@@ -26,12 +40,15 @@ import org.bukkit.scoreboard.Score;
 import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.ScoreboardManager;
 import org.bukkit.scoreboard.Team;
+import org.bukkit.util.Vector;
 
 import java.lang.reflect.Proxy;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -65,11 +82,54 @@ public final class HybridWrappers {
                         yield World.Environment.NORMAL;
                     }
                     case "getTime" -> level.getGameTime() % 24000L;
+                    case "setTime" -> null;
                     case "getFullTime" -> level.getGameTime();
+                    case "setFullTime" -> null;
+                    case "hasStorm" -> level.isRaining();
+                    case "isThundering" -> level.isThundering();
+                    case "getDifficulty" -> switch (level.getDifficulty()) {
+                        case PEACEFUL -> Difficulty.PEACEFUL;
+                        case EASY -> Difficulty.EASY;
+                        case HARD -> Difficulty.HARD;
+                        default -> Difficulty.NORMAL;
+                    };
+                    case "getSpawnLocation" -> new Location((World) proxy, 0, 64, 0);
                     case "getMinHeight" -> level.getMinY();
-                    case "getMaxHeight" -> level.getMaxY();
+                    case "getMaxHeight" -> level.getMaxY() + 1;
                     case "getPlayers" -> level.players().stream().map(HybridWrappers::wrapPlayer).toList();
-                    case "getEntities", "getLivingEntities" -> new ArrayList<>();
+                    case "getEntities" -> {
+                        List<Entity> list = new ArrayList<>();
+                        for (net.minecraft.world.entity.Entity e : level.getAllEntities()) {
+                            list.add(wrapEntity(e));
+                        }
+                        yield list;
+                    }
+                    case "getLivingEntities" -> {
+                        List<org.bukkit.entity.LivingEntity> list = new ArrayList<>();
+                        for (net.minecraft.world.entity.Entity e : level.getAllEntities()) {
+                            if (e instanceof LivingEntity && wrapEntity(e) instanceof org.bukkit.entity.LivingEntity le) {
+                                list.add(le);
+                            }
+                        }
+                        yield list;
+                    }
+                    case "getNearbyEntities" -> {
+                        List<Entity> list = new ArrayList<>();
+                        if (args != null && args.length >= 4 && args[0] instanceof Location center) {
+                            double rx = ((Number) args[1]).doubleValue();
+                            double ry = ((Number) args[2]).doubleValue();
+                            double rz = ((Number) args[3]).doubleValue();
+                            for (net.minecraft.world.entity.Entity e : level.getAllEntities()) {
+                                if (Math.abs(e.getX() - center.getX()) <= rx
+                                        && Math.abs(e.getY() - center.getY()) <= ry
+                                        && Math.abs(e.getZ() - center.getZ()) <= rz) {
+                                    list.add(wrapEntity(e));
+                                }
+                            }
+                        }
+                        yield list;
+                    }
+                    case "getPersistentDataContainer" -> HybridMetaAndData.getWorldPdc(name);
                     case "getLoadedChunks" -> new org.bukkit.Chunk[0];
                     case "getChunkAt" -> {
                         int cx = 0, cz = 0;
@@ -157,15 +217,110 @@ public final class HybridWrappers {
                     case "hasPermission" -> true;
                     case "getWorld" -> wrapWorld(sp.level());
                     case "getLocation" -> new Location(wrapWorld(sp.level()), sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot());
+                    case "getEyeLocation" -> new Location(wrapWorld(sp.level()), sp.getX(), sp.getY() + sp.getEyeHeight(), sp.getZ(), sp.getYRot(), sp.getXRot());
+                    case "getEntityId" -> sp.getId();
+                    case "getType" -> EntityType.PLAYER;
+                    case "isValid" -> sp.isAlive() && !sp.hasDisconnected();
+                    case "getVelocity" -> new Vector(sp.getDeltaMovement().x, sp.getDeltaMovement().y, sp.getDeltaMovement().z);
+                    case "setVelocity" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Vector v) {
+                            sp.setDeltaMovement(v.getX(), v.getY(), v.getZ());
+                        }
+                        yield null;
+                    }
+                    case "getAddress" -> sp.connection.getRemoteAddress() instanceof InetSocketAddress isa
+                            ? isa : new InetSocketAddress("127.0.0.1", 25565);
+                    case "kickPlayer", "kick" -> {
+                        String reason = args != null && args.length >= 1 && args[0] instanceof String s ? s : "Desconectado";
+                        sp.connection.disconnect(Component.literal(reason));
+                        yield null;
+                    }
+                    case "performCommand" -> args != null && args.length == 1 && args[0] instanceof String cmd
+                            && Bukkit.dispatchCommand((CommandSender) proxy, cmd);
                     case "getInventory" -> wrapPlayerInventory(sp);
                     case "getEnderChest" -> wrapSimpleInventory(sp, 27);
+                    case "openInventory" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Inventory inv) {
+                            int rows = Math.max(1, Math.min(6, inv.getSize() / 9));
+                            SimpleContainer container = new SimpleContainer(rows * 9);
+                            sp.openMenu(new SimpleMenuProvider(
+                                    (containerId, playerInv, p) -> new ChestMenu(
+                                            rows == 1 ? net.minecraft.world.inventory.MenuType.GENERIC_9x1
+                                                    : rows == 2 ? net.minecraft.world.inventory.MenuType.GENERIC_9x2
+                                                    : rows == 3 ? net.minecraft.world.inventory.MenuType.GENERIC_9x3
+                                                    : rows == 4 ? net.minecraft.world.inventory.MenuType.GENERIC_9x4
+                                                    : rows == 5 ? net.minecraft.world.inventory.MenuType.GENERIC_9x5
+                                                    : net.minecraft.world.inventory.MenuType.GENERIC_9x6,
+                                            containerId, playerInv, container, rows),
+                                    Component.literal("Menu")
+                            ));
+                        }
+                        yield wrapInventoryView((Player) proxy);
+                    }
+                    case "closeInventory" -> { sp.closeContainer(); yield null; }
                     case "getScoreboard" -> MAIN_SCOREBOARD;
                     case "setScoreboard" -> null;
+                    case "getPersistentDataContainer" -> HybridMetaAndData.getPlayerPdc(sp.getUUID());
+                    case "getPlayerProfile" -> HybridMetaAndData.createPlayerProfile(sp.getUUID(), sp.getScoreboardName(), sp.getGameProfile());
+                    case "getAttribute" -> wrapAttributeInstance(args != null && args.length == 1 && args[0] instanceof Attribute a ? a : null);
                     case "getItemInHand" -> toBukkitItem(sp.getMainHandItem());
-                    case "getGameMode" -> GameMode.SURVIVAL;
+                    case "getGameMode" -> switch (sp.gameMode.getGameModeForPlayer()) {
+                        case CREATIVE -> GameMode.CREATIVE;
+                        case ADVENTURE -> GameMode.ADVENTURE;
+                        case SPECTATOR -> GameMode.SPECTATOR;
+                        default -> GameMode.SURVIVAL;
+                    };
+                    case "setGameMode" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof GameMode gm) {
+                            sp.setGameMode(switch (gm) {
+                                case CREATIVE -> GameType.CREATIVE;
+                                case ADVENTURE -> GameType.ADVENTURE;
+                                case SPECTATOR -> GameType.SPECTATOR;
+                                default -> GameType.SURVIVAL;
+                            });
+                        }
+                        yield null;
+                    }
                     case "getHealth" -> (double) sp.getHealth();
                     case "getMaxHealth" -> (double) sp.getMaxHealth();
                     case "getFoodLevel" -> sp.getFoodData().getFoodLevel();
+                    case "setFoodLevel" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) sp.getFoodData().setFoodLevel(n.intValue());
+                        yield null;
+                    }
+                    case "getLevel" -> sp.experienceLevel;
+                    case "setLevel" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) sp.giveExperienceLevels(n.intValue() - sp.experienceLevel);
+                        yield null;
+                    }
+                    case "giveExp" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) sp.giveExperiencePoints(n.intValue());
+                        yield null;
+                    }
+                    case "getTotalExperience" -> sp.totalExperience;
+                    case "getAllowFlight" -> sp.getAbilities().mayfly;
+                    case "setAllowFlight" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Boolean b) {
+                            sp.getAbilities().mayfly = b;
+                            sp.onUpdateAbilities();
+                        }
+                        yield null;
+                    }
+                    case "isFlying" -> sp.getAbilities().flying;
+                    case "setFlying" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Boolean b) {
+                            sp.getAbilities().flying = b;
+                            sp.onUpdateAbilities();
+                        }
+                        yield null;
+                    }
+                    case "getBedSpawnLocation", "getRespawnLocation" -> new Location(wrapWorld(sp.level()), 0, 64, 0);
+                    case "sendActionBar" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof String s) {
+                            sp.sendSystemMessage(Component.literal(s));
+                        }
+                        yield null;
+                    }
                     case "setHealth" -> {
                         if (args != null && args.length == 1) sp.setHealth(((Number) args[0]).floatValue());
                         yield null;
@@ -193,6 +348,85 @@ public final class HybridWrappers {
 
     public static void evictPlayer(UUID uuid) {
         PLAYER_CACHE.remove(uuid);
+    }
+
+    public static org.bukkit.damage.DamageSource defaultDamageSource() {
+        return (org.bukkit.damage.DamageSource) Proxy.newProxyInstance(
+                org.bukkit.damage.DamageSource.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.damage.DamageSource.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getDamageType" -> org.bukkit.damage.DamageType.GENERIC;
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    public static Entity wrapEntity(net.minecraft.world.entity.Entity e) {
+        if (e == null) return null;
+        if (e instanceof ServerPlayer sp) return wrapPlayer(sp);
+        Class<?> iface = (e instanceof LivingEntity) ? org.bukkit.entity.LivingEntity.class : Entity.class;
+        return (Entity) Proxy.newProxyInstance(
+                iface.getClassLoader(),
+                new Class<?>[]{iface},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> e.getUUID();
+                    case "getEntityId" -> e.getId();
+                    case "getName" -> e.getName().getString();
+                    case "getWorld" -> e.level() instanceof ServerLevel sl ? wrapWorld(sl) : null;
+                    case "getLocation" -> new Location(
+                            e.level() instanceof ServerLevel sl ? wrapWorld(sl) : null,
+                            e.getX(), e.getY(), e.getZ(), e.getYRot(), e.getXRot());
+                    case "isDead" -> !e.isAlive();
+                    case "isValid" -> e.isAlive() && !e.isRemoved();
+                    case "remove" -> { e.discard(); yield null; }
+                    case "getHealth" -> e instanceof LivingEntity le ? (double) le.getHealth() : 0.0;
+                    case "getMaxHealth" -> e instanceof LivingEntity le ? (double) le.getMaxHealth() : 0.0;
+                    case "setHealth" -> {
+                        if (e instanceof LivingEntity le && args != null && args.length == 1 && args[0] instanceof Number n) {
+                            le.setHealth(n.floatValue());
+                        }
+                        yield null;
+                    }
+                    case "getPersistentDataContainer" -> HybridMetaAndData.getPlayerPdc(e.getUUID());
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> e.getUUID().hashCode();
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    private static AttributeInstance wrapAttributeInstance(Attribute attr) {
+        AtomicReference<Double> base = new AtomicReference<>(20.0);
+        return (AttributeInstance) Proxy.newProxyInstance(
+                AttributeInstance.class.getClassLoader(),
+                new Class<?>[]{AttributeInstance.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getAttribute" -> attr;
+                    case "getValue", "getBaseValue", "getDefaultValue" -> base.get();
+                    case "setBaseValue" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) base.set(n.doubleValue());
+                        yield null;
+                    }
+                    case "getModifiers" -> new ArrayList<>();
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    private static InventoryView wrapInventoryView(Player player) {
+        Inventory top = HybridMetaAndData.createVirtualInventory(player, 27, org.bukkit.event.inventory.InventoryType.CHEST);
+        return (InventoryView) Proxy.newProxyInstance(
+                InventoryView.class.getClassLoader(),
+                new Class<?>[]{InventoryView.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getTopInventory" -> top;
+                    case "getBottomInventory" -> player.getInventory();
+                    case "getPlayer" -> player;
+                    case "getTitle", "getOriginalTitle" -> "Menu";
+                    case "close" -> { player.closeInventory(); yield null; }
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
     }
 
     public static ConsoleCommandSender createConsoleSender(MinecraftServer server) {

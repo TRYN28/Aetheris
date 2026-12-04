@@ -1,0 +1,475 @@
+package com.aetheris.hybrid.bukkit;
+
+import com.destroystokyo.paper.profile.PlayerProfile;
+import com.destroystokyo.paper.profile.ProfileProperty;
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import org.bukkit.BanEntry;
+import org.bukkit.BanList;
+import org.bukkit.Color;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.OfflinePlayer;
+import org.bukkit.boss.BarColor;
+import org.bukkit.boss.BarStyle;
+import org.bukkit.boss.BossBar;
+import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemFactory;
+import org.bukkit.inventory.ItemFlag;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataAdapterContext;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
+
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class HybridMetaAndData {
+
+    private static final Map<UUID, PersistentDataContainer> PLAYER_PDC = new ConcurrentHashMap<>();
+    private static final Map<String, PersistentDataContainer> WORLD_PDC = new ConcurrentHashMap<>();
+    private static final Map<BanList.Type, BanList> BAN_LISTS = new ConcurrentHashMap<>();
+
+    private HybridMetaAndData() {}
+
+    public static PersistentDataContainer getPlayerPdc(UUID uuid) {
+        return PLAYER_PDC.computeIfAbsent(uuid, k -> createPdc());
+    }
+
+    public static PersistentDataContainer getWorldPdc(String worldName) {
+        return WORLD_PDC.computeIfAbsent(worldName, k -> createPdc());
+    }
+
+    @SuppressWarnings("unchecked")
+    public static PersistentDataContainer createPdc() {
+        Map<NamespacedKey, Object> map = new ConcurrentHashMap<>();
+        PersistentDataAdapterContext context = HybridMetaAndData::createPdc;
+        return (PersistentDataContainer) Proxy.newProxyInstance(
+                PersistentDataContainer.class.getClassLoader(),
+                new Class<?>[]{PersistentDataContainer.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "set" -> {
+                        if (args != null && args.length == 3 && args[0] instanceof NamespacedKey key
+                                && args[1] instanceof PersistentDataType type && args[2] != null) {
+                            map.put(key, type.toPrimitive(args[2], context));
+                        }
+                        yield null;
+                    }
+                    case "has" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof NamespacedKey key) {
+                            Object val = map.get(key);
+                            if (args.length == 1) yield val != null;
+                            if (args[1] instanceof PersistentDataType<?, ?> type) {
+                                yield val != null && type.getPrimitiveType().isInstance(val);
+                            }
+                        }
+                        yield false;
+                    }
+                    case "get" -> {
+                        if (args != null && args.length == 2 && args[0] instanceof NamespacedKey key
+                                && args[1] instanceof PersistentDataType type) {
+                            Object val = map.get(key);
+                            if (val != null && type.getPrimitiveType().isInstance(val)) {
+                                yield type.fromPrimitive(val, context);
+                            }
+                        }
+                        yield null;
+                    }
+                    case "getOrDefault" -> {
+                        if (args != null && args.length == 3 && args[0] instanceof NamespacedKey key
+                                && args[1] instanceof PersistentDataType type) {
+                            Object val = map.get(key);
+                            if (val != null && type.getPrimitiveType().isInstance(val)) {
+                                yield type.fromPrimitive(val, context);
+                            }
+                            yield args[2];
+                        }
+                        yield null;
+                    }
+                    case "getKeys" -> new HashSet<>(map.keySet());
+                    case "remove" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof NamespacedKey key) map.remove(key);
+                        yield null;
+                    }
+                    case "isEmpty" -> map.isEmpty();
+                    case "getAdapterContext" -> context;
+                    case "serializeToBytes" -> new byte[0];
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    public static ItemFactory createItemFactory() {
+        return (ItemFactory) Proxy.newProxyInstance(
+                ItemFactory.class.getClassLoader(),
+                new Class<?>[]{ItemFactory.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getItemMeta" -> createItemMeta(args != null && args.length >= 1 && args[0] instanceof Material m ? m : Material.STONE);
+                    case "isApplicable" -> true;
+                    case "equals" -> {
+                        if (args != null && args.length == 2) yield Objects.equals(args[0], args[1]);
+                        yield args != null && args.length == 1 && proxy == args[0];
+                    }
+                    case "asMetaFor" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof ItemMeta im) yield im;
+                        yield createItemMeta(Material.STONE);
+                    }
+                    case "getDefaultLeatherColor" -> Color.fromRGB(0xA06540);
+                    case "ensureServerConversions" -> args != null && args.length >= 1 ? args[0] : null;
+                    case "getSpawnEgg" -> Material.PIG_SPAWN_EGG;
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    public static ItemMeta createItemMeta(Material material) {
+        AtomicReference<String> displayName = new AtomicReference<>(null);
+        AtomicReference<List<String>> lore = new AtomicReference<>(null);
+        AtomicReference<Integer> customModelData = new AtomicReference<>(null);
+        AtomicBoolean unbreakable = new AtomicBoolean(false);
+        Map<Enchantment, Integer> enchants = new ConcurrentHashMap<>();
+        Set<ItemFlag> flags = ConcurrentHashMap.newKeySet();
+        PersistentDataContainer pdc = createPdc();
+
+        return (ItemMeta) Proxy.newProxyInstance(
+                ItemMeta.class.getClassLoader(),
+                new Class<?>[]{ItemMeta.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "hasDisplayName" -> displayName.get() != null;
+                    case "getDisplayName" -> displayName.get() != null ? displayName.get() : "";
+                    case "setDisplayName" -> {
+                        displayName.set(args != null && args.length == 1 && args[0] instanceof String s ? s : null);
+                        yield null;
+                    }
+                    case "hasLore" -> lore.get() != null && !lore.get().isEmpty();
+                    case "getLore" -> lore.get() != null ? new ArrayList<>(lore.get()) : null;
+                    case "setLore" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof List<?> list) {
+                            List<String> copy = new ArrayList<>();
+                            for (Object o : list) copy.add(String.valueOf(o));
+                            lore.set(copy);
+                        } else {
+                            lore.set(null);
+                        }
+                        yield null;
+                    }
+                    case "hasCustomModelData" -> customModelData.get() != null;
+                    case "getCustomModelData" -> customModelData.get() != null ? customModelData.get() : 0;
+                    case "setCustomModelData" -> {
+                        customModelData.set(args != null && args.length == 1 && args[0] instanceof Integer i ? i : null);
+                        yield null;
+                    }
+                    case "hasEnchants" -> !enchants.isEmpty();
+                    case "hasEnchant" -> args != null && args.length == 1 && enchants.containsKey(args[0]);
+                    case "getEnchantLevel" -> args != null && args.length == 1 ? enchants.getOrDefault(args[0], 0) : 0;
+                    case "getEnchants" -> new HashMap<>(enchants);
+                    case "addEnchant" -> {
+                        if (args != null && args.length >= 2 && args[0] instanceof Enchantment e && args[1] instanceof Number n) {
+                            enchants.put(e, n.intValue());
+                            yield true;
+                        }
+                        yield false;
+                    }
+                    case "removeEnchant" -> args != null && args.length == 1 && enchants.remove(args[0]) != null;
+                    case "removeEnchantments" -> { enchants.clear(); yield null; }
+                    case "hasConflictingEnchant" -> false;
+                    case "addItemFlags" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof ItemFlag[] arr) {
+                            flags.addAll(Arrays.asList(arr));
+                        }
+                        yield null;
+                    }
+                    case "removeItemFlags" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof ItemFlag[] arr) {
+                            Arrays.asList(arr).forEach(flags::remove);
+                        }
+                        yield null;
+                    }
+                    case "getItemFlags" -> new HashSet<>(flags);
+                    case "hasItemFlag" -> args != null && args.length == 1 && flags.contains(args[0]);
+                    case "isUnbreakable" -> unbreakable.get();
+                    case "setUnbreakable" -> {
+                        unbreakable.set(args != null && args.length == 1 && Boolean.TRUE.equals(args[0]));
+                        yield null;
+                    }
+                    case "getPersistentDataContainer" -> pdc;
+                    case "serialize" -> new HashMap<String, Object>();
+                    case "clone" -> proxy;
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    public static Inventory createVirtualInventory(InventoryHolder holder, int rawSize, InventoryType type) {
+        int size = Math.max(9, rawSize);
+        ItemStack[] contents = new ItemStack[size];
+        List<org.bukkit.entity.HumanEntity> viewers = Collections.synchronizedList(new ArrayList<>());
+        return (Inventory) Proxy.newProxyInstance(
+                Inventory.class.getClassLoader(),
+                new Class<?>[]{Inventory.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getSize" -> size;
+                    case "getType" -> type != null ? type : InventoryType.CHEST;
+                    case "getHolder" -> holder;
+                    case "getViewers" -> viewers;
+                    case "getItem" -> {
+                        int slot = args != null && args.length == 1 && args[0] instanceof Number n ? n.intValue() : 0;
+                        yield (slot >= 0 && slot < size) ? contents[slot] : null;
+                    }
+                    case "setItem" -> {
+                        if (args != null && args.length == 2 && args[0] instanceof Number n) {
+                            int slot = n.intValue();
+                            if (slot >= 0 && slot < size) {
+                                contents[slot] = args[1] instanceof ItemStack is ? is : null;
+                            }
+                        }
+                        yield null;
+                    }
+                    case "addItem" -> {
+                        Map<Integer, ItemStack> leftover = new HashMap<>();
+                        if (args != null && args.length == 1 && args[0] instanceof ItemStack[] items) {
+                            for (int idx = 0; idx < items.length; idx++) {
+                                ItemStack item = items[idx];
+                                if (item == null) continue;
+                                boolean placed = false;
+                                for (int s = 0; s < size; s++) {
+                                    if (contents[s] == null || contents[s].getType() == Material.AIR) {
+                                        contents[s] = item;
+                                        placed = true;
+                                        break;
+                                    }
+                                }
+                                if (!placed) leftover.put(idx, item);
+                            }
+                        }
+                        yield leftover;
+                    }
+                    case "removeItem" -> new HashMap<Integer, ItemStack>();
+                    case "getContents", "getStorageContents" -> Arrays.copyOf(contents, size);
+                    case "setContents", "setStorageContents" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof ItemStack[] arr) {
+                            Arrays.fill(contents, null);
+                            System.arraycopy(arr, 0, contents, 0, Math.min(arr.length, size));
+                        }
+                        yield null;
+                    }
+                    case "clear" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) {
+                            int slot = n.intValue();
+                            if (slot >= 0 && slot < size) contents[slot] = null;
+                        } else {
+                            Arrays.fill(contents, null);
+                        }
+                        yield null;
+                    }
+                    case "firstEmpty" -> {
+                        for (int i = 0; i < size; i++) {
+                            if (contents[i] == null || contents[i].getType() == Material.AIR) yield i;
+                        }
+                        yield -1;
+                    }
+                    case "first" -> -1;
+                    case "isEmpty" -> {
+                        for (ItemStack is : contents) {
+                            if (is != null && is.getType() != Material.AIR) yield false;
+                        }
+                        yield true;
+                    }
+                    case "all" -> new HashMap<Integer, ItemStack>();
+                    case "iterator" -> Arrays.asList(contents).listIterator();
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    public static BossBar createBossBar(String initialTitle, BarColor initialColor, BarStyle initialStyle) {
+        AtomicReference<String> title = new AtomicReference<>(initialTitle != null ? initialTitle : "");
+        AtomicReference<BarColor> color = new AtomicReference<>(initialColor != null ? initialColor : BarColor.PURPLE);
+        AtomicReference<BarStyle> style = new AtomicReference<>(initialStyle != null ? initialStyle : BarStyle.SOLID);
+        AtomicReference<Double> progress = new AtomicReference<>(1.0);
+        AtomicBoolean visible = new AtomicBoolean(true);
+        Set<Player> players = ConcurrentHashMap.newKeySet();
+
+        return (BossBar) Proxy.newProxyInstance(
+                BossBar.class.getClassLoader(),
+                new Class<?>[]{BossBar.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getTitle" -> title.get();
+                    case "setTitle" -> {
+                        title.set(args != null && args.length == 1 && args[0] instanceof String s ? s : "");
+                        yield null;
+                    }
+                    case "getColor" -> color.get();
+                    case "setColor" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof BarColor c) color.set(c);
+                        yield null;
+                    }
+                    case "getStyle" -> style.get();
+                    case "setStyle" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof BarStyle s) style.set(s);
+                        yield null;
+                    }
+                    case "getProgress" -> progress.get();
+                    case "setProgress" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) progress.set(n.doubleValue());
+                        yield null;
+                    }
+                    case "isVisible" -> visible.get();
+                    case "setVisible" -> {
+                        visible.set(args != null && args.length == 1 && Boolean.TRUE.equals(args[0]));
+                        yield null;
+                    }
+                    case "addPlayer" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Player p) players.add(p);
+                        yield null;
+                    }
+                    case "removePlayer" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Player p) players.remove(p);
+                        yield null;
+                    }
+                    case "removeAll" -> { players.clear(); yield null; }
+                    case "getPlayers" -> new ArrayList<>(players);
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    public static OfflinePlayer createOfflinePlayer(MinecraftServer mcServer, UUID uuid, String name) {
+        UUID resolvedId = uuid != null ? uuid : UUID.nameUUIDFromBytes(("OfflinePlayer:" + (name != null ? name : "")).getBytes(StandardCharsets.UTF_8));
+        return (OfflinePlayer) Proxy.newProxyInstance(
+                OfflinePlayer.class.getClassLoader(),
+                new Class<?>[]{OfflinePlayer.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> resolvedId;
+                    case "getName" -> {
+                        ServerPlayer sp = mcServer.getPlayerList().getPlayer(resolvedId);
+                        yield sp != null ? sp.getScoreboardName() : name;
+                    }
+                    case "isOnline" -> mcServer.getPlayerList().getPlayer(resolvedId) != null;
+                    case "getPlayer" -> HybridWrappers.wrapPlayer(mcServer.getPlayerList().getPlayer(resolvedId));
+                    case "hasPlayedBefore" -> true;
+                    case "getPersistentDataContainer" -> getPlayerPdc(resolvedId);
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> resolvedId.hashCode();
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    public static BanList<?> getBanList(BanList.Type type) {
+        return BAN_LISTS.computeIfAbsent(type, t -> {
+            Map<String, BanEntry<?>> entries = new ConcurrentHashMap<>();
+            return (BanList<?>) Proxy.newProxyInstance(
+                    BanList.class.getClassLoader(),
+                    new Class<?>[]{BanList.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getBanEntry" -> args != null && args.length == 1 ? entries.get(String.valueOf(args[0])) : null;
+                        case "isBanned" -> args != null && args.length == 1 && entries.containsKey(String.valueOf(args[0]));
+                        case "pardon" -> {
+                            if (args != null && args.length == 1) entries.remove(String.valueOf(args[0]));
+                            yield null;
+                        }
+                        case "getBanEntries", "getEntries" -> new HashSet<>(entries.values());
+                        default -> defaultReturn(method.getReturnType());
+                    }
+            );
+        });
+    }
+
+    public static PlayerProfile createPlayerProfile(UUID id, String name, GameProfile backingProfile) {
+        AtomicReference<UUID> uuidRef = new AtomicReference<>(id != null ? id : (backingProfile != null ? backingProfile.id() : UUID.randomUUID()));
+        AtomicReference<String> nameRef = new AtomicReference<>(name != null ? name : (backingProfile != null ? backingProfile.name() : ""));
+        Set<ProfileProperty> props = Collections.synchronizedSet(new LinkedHashSet<>());
+        if (backingProfile != null) {
+            backingProfile.properties().values().forEach(p ->
+                    props.add(new ProfileProperty(p.name(), p.value(), p.signature()))
+            );
+        }
+        return (PlayerProfile) Proxy.newProxyInstance(
+                PlayerProfile.class.getClassLoader(),
+                new Class<?>[]{PlayerProfile.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getId" -> uuidRef.get();
+                    case "setId" -> {
+                        UUID prev = uuidRef.get();
+                        if (args != null && args.length == 1 && args[0] instanceof UUID u) uuidRef.set(u);
+                        yield prev;
+                    }
+                    case "getUniqueId" -> uuidRef.get();
+                    case "getName" -> nameRef.get();
+                    case "setName" -> {
+                        String prev = nameRef.get();
+                        if (args != null && args.length == 1 && args[0] instanceof String s) nameRef.set(s);
+                        yield prev;
+                    }
+                    case "getProperties" -> new LinkedHashSet<>(props);
+                    case "setProperty" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof ProfileProperty pp) {
+                            props.removeIf(p -> p.getName().equals(pp.getName()));
+                            props.add(pp);
+                        }
+                        yield null;
+                    }
+                    case "setProperties" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Iterable<?> it) {
+                            props.clear();
+                            for (Object o : it) {
+                                if (o instanceof ProfileProperty pp) props.add(pp);
+                            }
+                        }
+                        yield null;
+                    }
+                    case "removeProperty" -> args != null && args.length == 1 && props.removeIf(p -> p.getName().equals(String.valueOf(args[0])));
+                    case "clearProperties" -> { props.clear(); yield null; }
+                    case "hasTextures" -> props.stream().anyMatch(p -> "textures".equals(p.getName()));
+                    case "complete", "completeFromCache" -> true;
+                    case "update" -> CompletableFuture.completedFuture(proxy);
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> Objects.hash(uuidRef.get(), nameRef.get());
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    private static Object defaultReturn(Class<?> type) {
+        if (type == boolean.class) return false;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == double.class) return 0.0;
+        if (type == float.class) return 0.0f;
+        if (type == byte.class) return (byte) 0;
+        if (type == short.class) return (short) 0;
+        return null;
+    }
+}

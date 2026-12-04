@@ -1,0 +1,107 @@
+package com.aetheris.hybrid.bukkit;
+
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.tag.Tag;
+import io.papermc.paper.registry.tag.TagKey;
+import net.kyori.adventure.key.Key;
+import org.bukkit.Keyed;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+
+import java.lang.reflect.Proxy;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
+
+public class AetherisRegistryAccess implements RegistryAccess {
+
+    private final Map<String, Registry<?>> registries = new ConcurrentHashMap<>();
+    private final Map<String, Object> keyedCache = new ConcurrentHashMap<>();
+
+    @SuppressWarnings("unchecked")
+    @Override
+    public <T extends Keyed> Registry<T> getRegistry(Class<T> type) {
+        String key = type != null ? type.getName() : "unknown";
+        return (Registry<T>) registries.computeIfAbsent(key, k -> createRegistryProxy(type));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Override
+    public <T extends Keyed> Registry<T> getRegistry(RegistryKey<T> registryKey) {
+        String key = registryKey != null ? registryKey.key().asString() : "unknown";
+        return (Registry<T>) registries.computeIfAbsent(key, k -> createRegistryProxy(null));
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T extends Keyed> Registry<T> createRegistryProxy(Class<T> type) {
+        return (Registry<T>) Proxy.newProxyInstance(
+                Registry.class.getClassLoader(),
+                new Class<?>[]{Registry.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "get", "getOrThrow", "match" -> {
+                        NamespacedKey nk = toNamespacedKey(args != null && args.length > 0 ? args[0] : null);
+                        yield nk != null ? resolveKeyed(type, nk) : null;
+                    }
+                    case "getKey", "getKeyOrThrow" ->
+                            args != null && args.length > 0 && args[0] instanceof Keyed kd ? kd.getKey() : null;
+                    case "hasTag" -> false;
+                    case "getTag" -> null;
+                    case "getTagValues", "getTags" -> Collections.emptyList();
+                    case "stream", "keyStream" -> Stream.empty();
+                    case "iterator" -> Collections.emptyIterator();
+                    case "size" -> 0;
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "toString" -> "AetherisRegistry(" + (type != null ? type.getSimpleName() : "generic") + ")";
+                    default -> null;
+                }
+        );
+    }
+
+    private NamespacedKey toNamespacedKey(Object arg) {
+        if (arg instanceof NamespacedKey nk) return nk;
+        if (arg instanceof Key k) return new NamespacedKey(k.namespace(), k.value());
+        if (arg instanceof String s) return NamespacedKey.fromString(s);
+        return null;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Object resolveKeyed(Class<?> type, NamespacedKey nk) {
+        if (type != null && type.isEnum()) {
+            try {
+                return Enum.valueOf((Class) type, nk.getKey().toUpperCase().replace('.', '_'));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        String cacheKey = (type != null ? type.getName() : "Keyed") + ":" + nk;
+        return keyedCache.computeIfAbsent(cacheKey, k -> {
+            Class<?> iface = (type != null && type.isInterface()) ? type : Keyed.class;
+            return Proxy.newProxyInstance(
+                    iface.getClassLoader(),
+                    new Class<?>[]{iface},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getKey", "key" -> nk;
+                        case "isAir" -> nk.getKey().equals("air") || nk.getKey().endsWith("_air");
+                        case "hasCollision", "isSolid", "isOccluding" -> !nk.getKey().equals("air");
+                        case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                        case "hashCode" -> nk.hashCode();
+                        case "toString" -> nk.toString();
+                        default -> defaultReturn(method.getReturnType());
+                    }
+            );
+        });
+    }
+
+    private static Object defaultReturn(Class<?> type) {
+        if (type == boolean.class) return false;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == float.class) return 0.0f;
+        if (type == double.class) return 0.0;
+        return null;
+    }
+}

@@ -1,15 +1,20 @@
 package com.aetheris.hybrid.bukkit;
 
+import io.papermc.paper.threadedregions.scheduler.AsyncScheduler;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -42,7 +47,7 @@ public class HybridScheduler {
 
     private final AtomicInteger nextId = new AtomicInteger(1);
     private final Map<Integer, ScheduledJob> jobs = new ConcurrentHashMap<>();
-    private final ExecutorService asyncPool = Executors.newCachedThreadPool();
+    private final ScheduledExecutorService asyncPool = Executors.newScheduledThreadPool(4);
     private long currentTick = 0;
 
     public void tick() {
@@ -91,6 +96,9 @@ public class HybridScheduler {
                 new Class<?>[]{BukkitScheduler.class},
                 (proxy, method, args) -> {
                     String m = method.getName();
+                    if (m.equals("getPendingTasks")) {
+                        return new ArrayList<BukkitTask>(jobs.values());
+                    }
                     if (m.equals("cancelTask") && args != null && args.length == 1) {
                         ScheduledJob j = jobs.remove((int) args[0]);
                         if (j != null) j.cancel();
@@ -118,6 +126,56 @@ public class HybridScheduler {
                         }
                     }
                     return defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    public AsyncScheduler asAsyncSchedulerProxy() {
+        return (AsyncScheduler) Proxy.newProxyInstance(
+                AsyncScheduler.class.getClassLoader(),
+                new Class<?>[]{AsyncScheduler.class},
+                (proxy, method, args) -> {
+                    String m = method.getName();
+                    if (m.equals("runNow") && args != null && args.length >= 2 && args[1] instanceof Consumer<?> cons) {
+                        ScheduledTask st = wrapScheduledTask((Plugin) args[0], null);
+                        asyncPool.execute(() -> ((Consumer<ScheduledTask>) cons).accept(st));
+                        return st;
+                    }
+                    if (m.equals("runDelayed") && args != null && args.length >= 4 && args[1] instanceof Consumer<?> cons) {
+                        long delay = ((Number) args[2]).longValue();
+                        TimeUnit unit = (TimeUnit) args[3];
+                        final ScheduledTask[] ref = new ScheduledTask[1];
+                        ScheduledFuture<?> fut = asyncPool.schedule(() -> ((Consumer<ScheduledTask>) cons).accept(ref[0]), delay, unit);
+                        ref[0] = wrapScheduledTask((Plugin) args[0], fut);
+                        return ref[0];
+                    }
+                    if (m.equals("runAtFixedRate") && args != null && args.length >= 5 && args[1] instanceof Consumer<?> cons) {
+                        long delay = ((Number) args[2]).longValue();
+                        long period = ((Number) args[3]).longValue();
+                        TimeUnit unit = (TimeUnit) args[4];
+                        final ScheduledTask[] ref = new ScheduledTask[1];
+                        ScheduledFuture<?> fut = asyncPool.scheduleAtFixedRate(() -> ((Consumer<ScheduledTask>) cons).accept(ref[0]), delay, period, unit);
+                        ref[0] = wrapScheduledTask((Plugin) args[0], fut);
+                        return ref[0];
+                    }
+                    return defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    private static ScheduledTask wrapScheduledTask(Plugin owner, ScheduledFuture<?> fut) {
+        return (ScheduledTask) Proxy.newProxyInstance(
+                ScheduledTask.class.getClassLoader(),
+                new Class<?>[]{ScheduledTask.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getOwningPlugin" -> owner;
+                    case "isCancelled" -> fut != null && fut.isCancelled();
+                    case "cancel" -> {
+                        if (fut != null) fut.cancel(false);
+                        yield ScheduledTask.CancelledState.CANCELLED_BY_CALLER;
+                    }
+                    default -> defaultReturn(method.getReturnType());
                 }
         );
     }

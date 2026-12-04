@@ -16,6 +16,7 @@ import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -29,7 +30,11 @@ public final class HybridWrappers {
 
     public static World wrapWorld(ServerLevel level) {
         if (level == null) return null;
-        String name = level.dimension().identifier().getPath();
+        final String name;
+        if (level.dimension() == Level.OVERWORLD) name = "world";
+        else if (level.dimension() == Level.NETHER) name = "world_nether";
+        else if (level.dimension() == Level.END) name = "world_the_end";
+        else name = level.dimension().identifier().getPath();
         return WORLD_CACHE.computeIfAbsent(name, n -> (World) Proxy.newProxyInstance(
                 World.class.getClassLoader(),
                 new Class<?>[]{World.class},
@@ -46,6 +51,8 @@ public final class HybridWrappers {
                     case "getMinHeight" -> level.getMinY();
                     case "getMaxHeight" -> level.getMaxY();
                     case "getPlayers" -> level.players().stream().map(HybridWrappers::wrapPlayer).toList();
+                    case "getEntities", "getLivingEntities" -> new ArrayList<>();
+                    case "getLoadedChunks" -> new org.bukkit.Chunk[0];
                     case "getBlockAt" -> {
                         if (args != null && args.length == 3) {
                             yield wrapBlock(level, new BlockPos((int) args[0], (int) args[1], (int) args[2]));

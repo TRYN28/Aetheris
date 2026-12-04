@@ -19,6 +19,9 @@ public class AetherisClassLoaderStorage implements PaperClassLoaderStorage {
                 try {
                     return loader.loadClass(name, resolve, false, true);
                 } catch (ClassNotFoundException ignored) {
+                } catch (IllegalStateException closed) {
+                    loaders.remove(loader);
+                } catch (Throwable ignored) {
                 }
             }
             return null;

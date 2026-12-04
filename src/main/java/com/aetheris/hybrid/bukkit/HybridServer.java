@@ -3,13 +3,18 @@ package com.aetheris.hybrid.bukkit;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
+import org.bukkit.Warning;
 import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.command.PluginCommand;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.bukkit.plugin.PluginManager;
+import org.bukkit.plugin.SimplePluginManager;
 import org.bukkit.plugin.SimpleServicesManager;
 import org.bukkit.plugin.java.JavaPluginLoader;
 import org.bukkit.plugin.messaging.StandardMessenger;
@@ -33,8 +38,17 @@ public class HybridServer {
     private final ConsoleCommandSender consoleSender;
     private final Server serverProxy;
     private final SimpleCommandMap commandMap;
-    private final AetherisPluginManager pluginManager;
+    private final AetherisPluginManager aetherisPluginManager;
+    @SuppressWarnings("removal")
+    private final SimplePluginManager pluginManager;
+    private final Server.Spigot spigotProxy = new Server.Spigot() {
+        @Override
+        public YamlConfiguration getConfig() {
+            return new YamlConfiguration();
+        }
+    };
 
+    @SuppressWarnings("removal")
     public HybridServer(MinecraftServer mcServer) {
         this.mcServer = mcServer;
         this.consoleSender = HybridWrappers.createConsoleSender(mcServer);
@@ -48,7 +62,9 @@ public class HybridServer {
         }
 
         this.commandMap = new SimpleCommandMap(this.serverProxy, new ConcurrentHashMap<>());
-        this.pluginManager = new AetherisPluginManager(this.serverProxy, this.commandMap);
+        this.aetherisPluginManager = new AetherisPluginManager(this.serverProxy, this.commandMap);
+        this.pluginManager = new SimplePluginManager(this.serverProxy, this.commandMap);
+        this.pluginManager.paperPluginManager = this.aetherisPluginManager;
     }
 
     public Server getServerProxy() { return serverProxy; }
@@ -108,11 +124,16 @@ public class HybridServer {
                     case "getLogger" -> logger;
                     case "getPluginManager" -> pluginManager;
                     case "getCommandMap" -> commandMap;
+                    case "getPluginCommand" -> (args != null && args.length == 1 && args[0] instanceof String cmdName
+                            && commandMap.getCommand(cmdName) instanceof PluginCommand pc) ? pc : null;
                     case "getScheduler" -> schedulerProxy;
+                    case "getAsyncScheduler" -> scheduler.asAsyncSchedulerProxy();
                     case "getServicesManager" -> servicesManager;
                     case "getMessenger" -> messenger;
                     case "getConsoleSender" -> consoleSender;
                     case "getUnsafe" -> HybridWrappers.createUnsafeValues();
+                    case "getWarningState" -> Warning.WarningState.DEFAULT;
+                    case "spigot" -> spigotProxy;
                     case "isPrimaryThread" -> Thread.currentThread() == mcServer.getRunningThread();
                     case "getOnlinePlayers" -> mcServer.getPlayerList().getPlayers().stream()
                             .map(HybridWrappers::wrapPlayer).toList();
@@ -139,7 +160,12 @@ public class HybridServer {
                     case "getWorld" -> {
                         if (args != null && args.length == 1 && args[0] instanceof String name) {
                             for (ServerLevel sl : mcServer.getAllLevels()) {
-                                if (sl.dimension().identifier().getPath().equalsIgnoreCase(name)) {
+                                String bukkitName = sl.dimension() == Level.OVERWORLD ? "world"
+                                        : sl.dimension() == Level.NETHER ? "world_nether"
+                                        : sl.dimension() == Level.END ? "world_the_end"
+                                        : sl.dimension().identifier().getPath();
+                                if (bukkitName.equalsIgnoreCase(name)
+                                        || sl.dimension().identifier().getPath().equalsIgnoreCase(name)) {
                                     yield HybridWrappers.wrapWorld(sl);
                                 }
                             }

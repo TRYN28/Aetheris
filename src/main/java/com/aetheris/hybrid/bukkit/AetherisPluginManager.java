@@ -2,6 +2,8 @@ package com.aetheris.hybrid.bukkit;
 
 import io.papermc.paper.plugin.PermissionManager;
 import io.papermc.paper.plugin.configuration.PluginMeta;
+import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
+import io.papermc.paper.plugin.provider.classloader.PaperClassLoaderStorage;
 import io.papermc.paper.plugin.provider.entrypoint.DependencyContext;
 import org.bukkit.Server;
 import org.bukkit.command.PluginCommandYamlParser;
@@ -112,9 +114,18 @@ public class AetherisPluginManager implements PluginManager {
             registerInterface(JavaPluginLoader.class);
         }
         try {
-            PluginDescriptionFile desc = javaPluginLoader.getPluginDescription(file);
-            File dataFolder = new File(file.getParentFile(), desc.getName());
             JarFile jarFile = new JarFile(file);
+            PluginDescriptionFile desc;
+            try {
+                desc = javaPluginLoader.getPluginDescription(file);
+            } catch (InvalidDescriptionException ide) {
+                var paperEntry = jarFile.getJarEntry("paper-plugin.yml");
+                if (paperEntry == null) throw ide;
+                try (var is = jarFile.getInputStream(paperEntry)) {
+                    desc = new PluginDescriptionFile(is);
+                }
+            }
+            File dataFolder = new File(file.getParentFile(), desc.getName());
             DependencyContext depCtx = new DependencyContext() {
                 @Override
                 public boolean isTransitiveDependency(PluginMeta plugin, PluginMeta dependency) {
@@ -210,6 +221,9 @@ public class AetherisPluginManager implements PluginManager {
                 loader.disablePlugin(plugin);
             } catch (Throwable t) {
                 server.getLogger().log(Level.SEVERE, "[Aetheris] Error deshabilitando plugin " + plugin.getName(), t);
+            }
+            if (plugin.getClass().getClassLoader() instanceof ConfiguredPluginClassLoader cpcl) {
+                PaperClassLoaderStorage.instance().unregisterClassloader(cpcl);
             }
             HandlerList.unregisterAll(plugin);
         }

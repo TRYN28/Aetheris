@@ -9,7 +9,7 @@ import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
-import org.bukkit.plugin.SimplePluginManager;
+import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.SimpleServicesManager;
 import org.bukkit.plugin.java.JavaPluginLoader;
 import org.bukkit.plugin.messaging.StandardMessenger;
@@ -33,9 +33,8 @@ public class HybridServer {
     private final ConsoleCommandSender consoleSender;
     private final Server serverProxy;
     private final SimpleCommandMap commandMap;
-    private final SimplePluginManager pluginManager;
+    private final AetherisPluginManager pluginManager;
 
-    @SuppressWarnings("removal")
     public HybridServer(MinecraftServer mcServer) {
         this.mcServer = mcServer;
         this.consoleSender = HybridWrappers.createConsoleSender(mcServer);
@@ -49,12 +48,11 @@ public class HybridServer {
         }
 
         this.commandMap = new SimpleCommandMap(this.serverProxy, new ConcurrentHashMap<>());
-        this.pluginManager = new SimplePluginManager(this.serverProxy, this.commandMap);
+        this.pluginManager = new AetherisPluginManager(this.serverProxy, this.commandMap);
     }
 
     public Server getServerProxy() { return serverProxy; }
-    @SuppressWarnings("removal")
-    public SimplePluginManager getPluginManager() { return pluginManager; }
+    public PluginManager getPluginManager() { return pluginManager; }
     public SimpleCommandMap getCommandMap() { return commandMap; }
     public HybridScheduler getScheduler() { return scheduler; }
 

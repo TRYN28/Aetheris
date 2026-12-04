@@ -70,6 +70,7 @@ public class HybridServer {
     @SuppressWarnings("removal")
     public HybridServer(MinecraftServer mcServer) {
         this.mcServer = mcServer;
+        HybridWrappers.setMinecraftServer(mcServer);
         this.consoleSender = HybridWrappers.createConsoleSender(mcServer);
         this.serverProxy = createServerProxy();
         ClassLoader prevCl = Thread.currentThread().getContextClassLoader();
@@ -198,6 +199,7 @@ public class HybridServer {
                         InventoryHolder holder = args != null && args.length >= 1 && args[0] instanceof InventoryHolder h ? h : null;
                         int size = 27;
                         InventoryType type = InventoryType.CHEST;
+                        String title = "Menu";
                         if (args != null && args.length >= 2) {
                             if (args[1] instanceof Number n) size = n.intValue();
                             else if (args[1] instanceof InventoryType it) {
@@ -205,7 +207,13 @@ public class HybridServer {
                                 size = it.getDefaultSize();
                             }
                         }
-                        yield HybridMetaAndData.createVirtualInventory(holder, size, type);
+                        if (args != null && args.length >= 3) {
+                            if (args[2] instanceof String s) title = s;
+                            else if (args[2] instanceof net.kyori.adventure.text.Component c) {
+                                title = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(c);
+                            }
+                        }
+                        yield HybridMetaAndData.createVirtualInventory(holder, size, type, title);
                     }
                     case "createBossBar" -> {
                         String title = args != null && args.length >= 1 && args[0] instanceof String s ? s : "";

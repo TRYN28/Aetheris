@@ -24,6 +24,7 @@ import org.bukkit.inventory.ItemFactory;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.permissions.Permissible;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionAttachment;
@@ -58,8 +59,15 @@ public final class HybridMetaAndData {
     private static final Map<String, PersistentDataContainer> WORLD_PDC = new ConcurrentHashMap<>();
     private static final Map<BanList.Type, BanList> BAN_LISTS = new ConcurrentHashMap<>();
     private static final Map<UUID, Set<PermissionAttachment>> PLAYER_ATTACHMENTS = new ConcurrentHashMap<>();
+    private static final Map<Inventory, String> VIRTUAL_TITLES = Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     private HybridMetaAndData() {}
+
+    public static String getInventoryTitle(Inventory inv) {
+        if (inv == null) return "Menu";
+        String t = VIRTUAL_TITLES.get(inv);
+        return t != null ? t : "Menu";
+    }
 
     public static PermissionAttachment addAttachment(UUID uuid, Plugin plugin, Permissible permissible) {
         PermissionAttachment att = new PermissionAttachment(plugin, permissible);
@@ -221,11 +229,33 @@ public final class HybridMetaAndData {
         Map<Enchantment, Integer> enchants = new ConcurrentHashMap<>();
         Set<ItemFlag> flags = ConcurrentHashMap.newKeySet();
         PersistentDataContainer pdc = createPdc();
+        AtomicReference<OfflinePlayer> skullOwner = new AtomicReference<>(null);
+        AtomicReference<PlayerProfile> skullProfile = new AtomicReference<>(null);
+        Class<?> metaIface = (material == Material.PLAYER_HEAD) ? SkullMeta.class : ItemMeta.class;
 
         return (ItemMeta) Proxy.newProxyInstance(
-                ItemMeta.class.getClassLoader(),
-                new Class<?>[]{ItemMeta.class},
+                metaIface.getClassLoader(),
+                new Class<?>[]{metaIface},
                 (proxy, method, args) -> switch (method.getName()) {
+                    case "hasOwner" -> skullOwner.get() != null || skullProfile.get() != null;
+                    case "getOwningPlayer" -> skullOwner.get();
+                    case "setOwningPlayer" -> {
+                        skullOwner.set(args != null && args.length == 1 && args[0] instanceof OfflinePlayer op ? op : null);
+                        yield true;
+                    }
+                    case "getOwner" -> skullOwner.get() != null ? skullOwner.get().getName() : null;
+                    case "setOwner" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof String s) {
+                            skullOwner.set(org.bukkit.Bukkit.getOfflinePlayer(s));
+                            yield true;
+                        }
+                        yield false;
+                    }
+                    case "getPlayerProfile", "getOwnerProfile" -> skullProfile.get();
+                    case "setPlayerProfile", "setOwnerProfile" -> {
+                        skullProfile.set(args != null && args.length == 1 && args[0] instanceof PlayerProfile pp ? pp : null);
+                        yield null;
+                    }
                     case "hasDisplayName" -> displayName.get() != null;
                     case "getDisplayName" -> displayName.get() != null ? displayName.get() : "";
                     case "setDisplayName" -> {
@@ -294,10 +324,14 @@ public final class HybridMetaAndData {
     }
 
     public static Inventory createVirtualInventory(InventoryHolder holder, int rawSize, InventoryType type) {
+        return createVirtualInventory(holder, rawSize, type, "Menu");
+    }
+
+    public static Inventory createVirtualInventory(InventoryHolder holder, int rawSize, InventoryType type, String title) {
         int size = Math.max(9, rawSize);
         ItemStack[] contents = new ItemStack[size];
         List<org.bukkit.entity.HumanEntity> viewers = Collections.synchronizedList(new ArrayList<>());
-        return (Inventory) Proxy.newProxyInstance(
+        Inventory inv = (Inventory) Proxy.newProxyInstance(
                 Inventory.class.getClassLoader(),
                 new Class<?>[]{Inventory.class},
                 (proxy, method, args) -> switch (method.getName()) {
@@ -375,6 +409,10 @@ public final class HybridMetaAndData {
                     default -> defaultReturn(method.getReturnType());
                 }
         );
+        if (title != null && !title.isEmpty()) {
+            VIRTUAL_TITLES.put(inv, title);
+        }
+        return inv;
     }
 
     public static BossBar createBossBar(String initialTitle, BarColor initialColor, BarStyle initialStyle) {

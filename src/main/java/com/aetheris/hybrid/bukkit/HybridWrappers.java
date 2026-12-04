@@ -82,8 +82,13 @@ public final class HybridWrappers {
 
     private static final Map<UUID, Player> PLAYER_CACHE = new HashMap<>();
     private static final Map<String, World> WORLD_CACHE = new HashMap<>();
+    private static volatile MinecraftServer mcServerRef;
 
     private HybridWrappers() {}
+
+    public static void setMinecraftServer(MinecraftServer server) {
+        mcServerRef = server;
+    }
 
     public static World wrapWorld(ServerLevel level) {
         if (level == null) return null;
@@ -316,8 +321,9 @@ public final class HybridWrappers {
                     case "openInventory" -> {
                         Inventory targetInv = (args != null && args.length == 1 && args[0] instanceof Inventory inv)
                                 ? inv
-                                : HybridMetaAndData.createVirtualInventory((Player) proxy, 27, InventoryType.CHEST);
-                        InventoryView view = wrapInventoryView((Player) proxy, targetInv);
+                                : HybridMetaAndData.createVirtualInventory((Player) proxy, 27, InventoryType.CHEST, "Menu");
+                        String invTitle = HybridMetaAndData.getInventoryTitle(targetInv);
+                        InventoryView view = wrapInventoryView((Player) proxy, targetInv, invTitle);
                         InventoryOpenEvent openEv = new InventoryOpenEvent(view);
                         Bukkit.getPluginManager().callEvent(openEv);
                         if (!openEv.isCancelled()) {
@@ -341,9 +347,15 @@ public final class HybridWrappers {
                                             org.bukkit.event.inventory.ClickType bClick = button == 1
                                                     ? org.bukkit.event.inventory.ClickType.RIGHT
                                                     : org.bukkit.event.inventory.ClickType.LEFT;
+                                            InventoryType.SlotType sType = slotId < 0
+                                                    ? InventoryType.SlotType.OUTSIDE
+                                                    : InventoryType.SlotType.CONTAINER;
                                             InventoryClickEvent clickEv = new InventoryClickEvent(
-                                                    view, InventoryType.SlotType.CONTAINER, slotId, bClick, InventoryAction.PICKUP_ALL);
+                                                    view, sType, slotId, bClick, InventoryAction.PICKUP_ALL);
                                             Bukkit.getPluginManager().callEvent(clickEv);
+                                            for (int i = 0; i < Math.min(container.getContainerSize(), targetInv.getSize()); i++) {
+                                                container.setItem(i, toNmsItem(targetInv.getItem(i)));
+                                            }
                                             if (clickEv.isCancelled()) {
                                                 broadcastChanges();
                                                 return;
@@ -357,7 +369,7 @@ public final class HybridWrappers {
                                             Bukkit.getPluginManager().callEvent(new InventoryCloseEvent(view));
                                         }
                                     },
-                                    Component.literal("Menu")
+                                    Component.literal(invTitle)
                             ));
                         }
                         yield view;
@@ -576,7 +588,7 @@ public final class HybridWrappers {
         );
     }
 
-    private static InventoryView wrapInventoryView(Player player, Inventory top) {
+    private static InventoryView wrapInventoryView(Player player, Inventory top, String title) {
         return (InventoryView) Proxy.newProxyInstance(
                 InventoryView.class.getClassLoader(),
                 new Class<?>[]{InventoryView.class},
@@ -584,7 +596,36 @@ public final class HybridWrappers {
                     case "getTopInventory" -> top;
                     case "getBottomInventory" -> player.getInventory();
                     case "getPlayer" -> player;
-                    case "getTitle", "getOriginalTitle" -> "Menu";
+                    case "getTitle", "getOriginalTitle" -> title != null ? title : "Menu";
+                    case "getItem" -> {
+                        int rawSlot = args != null && args.length == 1 && args[0] instanceof Number n ? n.intValue() : -1;
+                        if (rawSlot >= 0 && rawSlot < top.getSize()) yield top.getItem(rawSlot);
+                        int bottomSlot = rawSlot - top.getSize();
+                        if (bottomSlot >= 0 && bottomSlot < player.getInventory().getSize()) yield player.getInventory().getItem(bottomSlot);
+                        yield null;
+                    }
+                    case "setItem" -> {
+                        if (args != null && args.length == 2 && args[0] instanceof Number n) {
+                            int rawSlot = n.intValue();
+                            ItemStack item = args[1] instanceof ItemStack is ? is : null;
+                            if (rawSlot >= 0 && rawSlot < top.getSize()) top.setItem(rawSlot, item);
+                            else if (rawSlot - top.getSize() >= 0 && rawSlot - top.getSize() < player.getInventory().getSize()) {
+                                player.getInventory().setItem(rawSlot - top.getSize(), item);
+                            }
+                        }
+                        yield null;
+                    }
+                    case "getInventory" -> {
+                        int rawSlot = args != null && args.length == 1 && args[0] instanceof Number n ? n.intValue() : -1;
+                        if (rawSlot >= 0 && rawSlot < top.getSize()) yield top;
+                        if (rawSlot >= top.getSize()) yield player.getInventory();
+                        yield null;
+                    }
+                    case "convertSlot" -> {
+                        int rawSlot = args != null && args.length == 1 && args[0] instanceof Number n ? n.intValue() : -1;
+                        yield rawSlot < top.getSize() ? rawSlot : rawSlot - top.getSize();
+                    }
+                    case "getSlotType" -> InventoryType.SlotType.CONTAINER;
                     case "close" -> { player.closeInventory(); yield null; }
                     default -> defaultReturn(method.getReturnType());
                 }
@@ -777,6 +818,17 @@ public final class HybridWrappers {
         Map<String, Score> scores = new ConcurrentHashMap<>();
         AtomicReference<String> displayName = new AtomicReference<>(initialDisplayName);
         AtomicReference<DisplaySlot> displaySlot = new AtomicReference<>(null);
+        try {
+            if (mcServerRef != null) {
+                var sb = mcServerRef.getScoreboard();
+                if (sb.getObjective(name) == null) {
+                    sb.addObjective(name, net.minecraft.world.scores.criteria.ObjectiveCriteria.DUMMY,
+                            Component.literal(initialDisplayName != null ? initialDisplayName : name),
+                            net.minecraft.world.scores.criteria.ObjectiveCriteria.RenderType.INTEGER,
+                            true, null);
+                }
+            }
+        } catch (Throwable ignored) {}
         return (Objective) Proxy.newProxyInstance(
                 Objective.class.getClassLoader(),
                 new Class<?>[]{Objective.class},
@@ -784,19 +836,53 @@ public final class HybridWrappers {
                     case "getName" -> name;
                     case "getDisplayName" -> displayName.get();
                     case "setDisplayName" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof String s) displayName.set(s);
+                        if (args != null && args.length == 1 && args[0] instanceof String s) {
+                            displayName.set(s);
+                            try {
+                                if (mcServerRef != null) {
+                                    var obj = mcServerRef.getScoreboard().getObjective(name);
+                                    if (obj != null) obj.setDisplayName(Component.literal(s));
+                                }
+                            } catch (Throwable ignored) {}
+                        }
                         yield null;
                     }
                     case "getDisplaySlot" -> displaySlot.get();
                     case "setDisplaySlot" -> {
-                        displaySlot.set(args != null && args.length == 1 && args[0] instanceof DisplaySlot ds ? ds : null);
+                        DisplaySlot ds = args != null && args.length == 1 && args[0] instanceof DisplaySlot d ? d : null;
+                        displaySlot.set(ds);
+                        try {
+                            if (mcServerRef != null) {
+                                var sb = mcServerRef.getScoreboard();
+                                var obj = sb.getObjective(name);
+                                if (ds != null && obj != null) {
+                                    var mcSlot = switch (ds) {
+                                        case SIDEBAR -> net.minecraft.world.scores.DisplaySlot.SIDEBAR;
+                                        case BELOW_NAME -> net.minecraft.world.scores.DisplaySlot.BELOW_NAME;
+                                        case PLAYER_LIST -> net.minecraft.world.scores.DisplaySlot.LIST;
+                                        default -> net.minecraft.world.scores.DisplaySlot.SIDEBAR;
+                                    };
+                                    sb.setDisplayObjective(mcSlot, obj);
+                                }
+                            }
+                        } catch (Throwable ignored) {}
                         yield null;
                     }
                     case "getScore" -> {
                         String entry = args != null && args.length == 1
                                 ? (args[0] instanceof OfflinePlayer op ? String.valueOf(op.getName()) : String.valueOf(args[0]))
                                 : "";
-                        yield scores.computeIfAbsent(entry, HybridWrappers::createScore);
+                        yield scores.computeIfAbsent(entry, e -> createScore(name, e));
+                    }
+                    case "unregister" -> {
+                        try {
+                            if (mcServerRef != null) {
+                                var sb = mcServerRef.getScoreboard();
+                                var obj = sb.getObjective(name);
+                                if (obj != null) sb.removeObjective(obj);
+                            }
+                        } catch (Throwable ignored) {}
+                        yield null;
                     }
                     case "isModifiable" -> true;
                     case "equals" -> args != null && args.length == 1 && proxy == args[0];
@@ -806,7 +892,7 @@ public final class HybridWrappers {
         );
     }
 
-    private static Score createScore(String entry) {
+    private static Score createScore(String objectiveName, String entry) {
         AtomicInteger value = new AtomicInteger(0);
         return (Score) Proxy.newProxyInstance(
                 Score.class.getClassLoader(),
@@ -815,7 +901,19 @@ public final class HybridWrappers {
                     case "getEntry" -> entry;
                     case "getScore" -> value.get();
                     case "setScore" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof Number n) value.set(n.intValue());
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) {
+                            int v = n.intValue();
+                            value.set(v);
+                            try {
+                                if (mcServerRef != null) {
+                                    var sb = mcServerRef.getScoreboard();
+                                    var obj = sb.getObjective(objectiveName);
+                                    if (obj != null) {
+                                        sb.getOrCreatePlayerScore(net.minecraft.world.scores.ScoreHolder.forNameOnly(entry), obj).set(v);
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                        }
                         yield null;
                     }
                     case "isScoreSet" -> true;

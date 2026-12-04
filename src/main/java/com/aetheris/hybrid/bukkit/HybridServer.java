@@ -56,21 +56,26 @@ public class HybridServer {
     public SimpleCommandMap getCommandMap() { return commandMap; }
     public HybridScheduler getScheduler() { return scheduler; }
 
-    @SuppressWarnings({"deprecation", "removal"})
     public void loadAndEnablePlugins(File pluginsDir) {
         if (!pluginsDir.exists()) pluginsDir.mkdirs();
-        pluginManager.registerInterface(JavaPluginLoader.class);
-        Plugin[] loaded = pluginManager.loadPlugins(pluginsDir);
-        for (Plugin p : loaded) {
-            try {
-                p.onLoad();
-            } catch (Throwable t) {
-                logger.warning("[Aetheris] Error en onLoad() de " + p.getName() + ": " + t.getMessage());
+        ClassLoader prevCl = Thread.currentThread().getContextClassLoader();
+        try {
+            Thread.currentThread().setContextClassLoader(HybridServer.class.getClassLoader());
+            pluginManager.registerInterface(JavaPluginLoader.class);
+            Plugin[] loaded = pluginManager.loadPlugins(pluginsDir);
+            for (Plugin p : loaded) {
+                try {
+                    p.onLoad();
+                } catch (Throwable t) {
+                    logger.warning("[Aetheris] Error en onLoad() de " + p.getName() + ": " + t.getMessage());
+                }
             }
+            enableByOrder(loaded, PluginLoadOrder.STARTUP);
+            enableByOrder(loaded, PluginLoadOrder.POSTWORLD);
+            logger.info("[Aetheris] Plugins Bukkit/Paper cargados: " + loaded.length);
+        } finally {
+            Thread.currentThread().setContextClassLoader(prevCl);
         }
-        enableByOrder(loaded, PluginLoadOrder.STARTUP);
-        enableByOrder(loaded, PluginLoadOrder.POSTWORLD);
-        logger.info("[Aetheris] Plugins Bukkit/Paper cargados: " + loaded.length);
     }
 
     private void enableByOrder(Plugin[] plugins, PluginLoadOrder order) {

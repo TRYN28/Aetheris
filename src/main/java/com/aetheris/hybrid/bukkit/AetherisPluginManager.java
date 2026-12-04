@@ -2,6 +2,7 @@ package com.aetheris.hybrid.bukkit;
 
 import io.papermc.paper.plugin.PermissionManager;
 import io.papermc.paper.plugin.configuration.PluginMeta;
+import io.papermc.paper.plugin.provider.entrypoint.DependencyContext;
 import org.bukkit.Server;
 import org.bukkit.command.PluginCommandYamlParser;
 import org.bukkit.command.SimpleCommandMap;
@@ -15,15 +16,19 @@ import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.InvalidDescriptionException;
 import org.bukkit.plugin.InvalidPluginException;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginLoader;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.RegisteredListener;
 import org.bukkit.plugin.UnknownDependencyException;
+import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.java.JavaPluginLoader;
+import org.bukkit.plugin.java.PluginClassLoader;
 
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.jar.JarFile;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -46,6 +51,7 @@ public class AetherisPluginManager implements PluginManager {
     private final Server server;
     private final SimpleCommandMap commandMap;
     private final Map<Pattern, PluginLoader> fileAssociations = new LinkedHashMap<>();
+    private JavaPluginLoader javaPluginLoader;
     private final List<Plugin> plugins = new ArrayList<>();
     private final Map<String, Plugin> lookupNames = new ConcurrentHashMap<>();
 
@@ -66,6 +72,9 @@ public class AetherisPluginManager implements PluginManager {
         try {
             Constructor<? extends PluginLoader> ctor = loaderClass.getConstructor(Server.class);
             PluginLoader loader = ctor.newInstance(server);
+            if (loader instanceof JavaPluginLoader jpl) {
+                this.javaPluginLoader = jpl;
+            }
             for (Pattern pattern : loader.getPluginFileFilters()) {
                 fileAssociations.put(pattern, loader);
             }
@@ -99,21 +108,48 @@ public class AetherisPluginManager implements PluginManager {
     public synchronized Plugin loadPlugin(File file)
             throws InvalidPluginException, InvalidDescriptionException, UnknownDependencyException {
         if (file == null || !file.isFile()) return null;
-        for (Map.Entry<Pattern, PluginLoader> entry : fileAssociations.entrySet()) {
-            if (entry.getKey().matcher(file.getName()).find()) {
-                Plugin plugin = entry.getValue().loadPlugin(file);
-                if (plugin != null) {
-                    plugins.add(plugin);
-                    lookupNames.put(plugin.getName().toLowerCase(Locale.ROOT), plugin);
-                    for (String provide : plugin.getDescription().getProvides()) {
-                        lookupNames.putIfAbsent(provide.toLowerCase(Locale.ROOT), plugin);
-                    }
-                    commandMap.registerAll(plugin.getName(), PluginCommandYamlParser.parse(plugin));
-                }
-                return plugin;
-            }
+        if (javaPluginLoader == null) {
+            registerInterface(JavaPluginLoader.class);
         }
-        return null;
+        try {
+            PluginDescriptionFile desc = javaPluginLoader.getPluginDescription(file);
+            File dataFolder = new File(file.getParentFile(), desc.getName());
+            JarFile jarFile = new JarFile(file);
+            DependencyContext depCtx = new DependencyContext() {
+                @Override
+                public boolean isTransitiveDependency(PluginMeta plugin, PluginMeta dependency) {
+                    return true;
+                }
+
+                @Override
+                public boolean hasDependency(String pluginIdentifier) {
+                    return lookupNames.containsKey(pluginIdentifier.toLowerCase(Locale.ROOT));
+                }
+            };
+            PluginClassLoader classLoader = new PluginClassLoader(
+                    AetherisPluginManager.class.getClassLoader(),
+                    desc,
+                    dataFolder,
+                    file,
+                    null,
+                    jarFile,
+                    depCtx
+            );
+            JavaPlugin plugin = classLoader.getPlugin();
+            if (plugin != null) {
+                plugins.add(plugin);
+                lookupNames.put(plugin.getName().toLowerCase(Locale.ROOT), plugin);
+                for (String provide : plugin.getDescription().getProvides()) {
+                    lookupNames.putIfAbsent(provide.toLowerCase(Locale.ROOT), plugin);
+                }
+                commandMap.registerAll(plugin.getName(), PluginCommandYamlParser.parse(plugin));
+            }
+            return plugin;
+        } catch (InvalidPluginException | InvalidDescriptionException | UnknownDependencyException e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new InvalidPluginException(t);
+        }
     }
 
     @Override
@@ -150,7 +186,8 @@ public class AetherisPluginManager implements PluginManager {
                         addPermission(perm);
                     }
                 }
-                plugin.getPluginLoader().enablePlugin(plugin);
+                PluginLoader loader = plugin.getPluginLoader() != null ? plugin.getPluginLoader() : javaPluginLoader;
+                loader.enablePlugin(plugin);
             } catch (Throwable t) {
                 server.getLogger().log(Level.SEVERE, "[Aetheris] Error habilitando plugin " + plugin.getName(), t);
             }
@@ -169,7 +206,8 @@ public class AetherisPluginManager implements PluginManager {
     public void disablePlugin(Plugin plugin) {
         if (plugin != null && plugin.isEnabled()) {
             try {
-                plugin.getPluginLoader().disablePlugin(plugin);
+                PluginLoader loader = plugin.getPluginLoader() != null ? plugin.getPluginLoader() : javaPluginLoader;
+                loader.disablePlugin(plugin);
             } catch (Throwable t) {
                 server.getLogger().log(Level.SEVERE, "[Aetheris] Error deshabilitando plugin " + plugin.getName(), t);
             }
@@ -206,8 +244,9 @@ public class AetherisPluginManager implements PluginManager {
         if (!plugin.isEnabled()) {
             throw new IllegalStateException("Plugin " + plugin.getName() + " attempted to register listener while disabled");
         }
+        PluginLoader loader = plugin.getPluginLoader() != null ? plugin.getPluginLoader() : javaPluginLoader;
         Map<Class<? extends Event>, Set<RegisteredListener>> listeners =
-                plugin.getPluginLoader().createRegisteredListeners(listener, plugin);
+                loader.createRegisteredListeners(listener, plugin);
         for (Map.Entry<Class<? extends Event>, Set<RegisteredListener>> entry : listeners.entrySet()) {
             getEventListeners(entry.getKey()).registerAll(entry.getValue());
         }

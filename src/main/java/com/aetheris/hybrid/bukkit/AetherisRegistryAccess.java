@@ -33,7 +33,33 @@ public class AetherisRegistryAccess implements RegistryAccess {
     @Override
     public <T extends Keyed> Registry<T> getRegistry(RegistryKey<T> registryKey) {
         String key = registryKey != null ? registryKey.key().asString() : "unknown";
-        return (Registry<T>) registries.computeIfAbsent(key, k -> createRegistryProxy(null));
+        Class<?> inferredType = inferTypeFromKey(registryKey != null ? registryKey.key().value() : "");
+        return (Registry<T>) registries.computeIfAbsent(key, k -> createRegistryProxy((Class<T>) inferredType));
+    }
+
+    private static Class<?> inferTypeFromKey(String val) {
+        return switch (val) {
+            case "sound_event" -> org.bukkit.Sound.class;
+            case "block" -> org.bukkit.block.BlockType.class;
+            case "item" -> org.bukkit.inventory.ItemType.class;
+            case "biome" -> org.bukkit.block.Biome.class;
+            case "attribute" -> org.bukkit.attribute.Attribute.class;
+            case "mob_effect" -> org.bukkit.potion.PotionEffectType.class;
+            case "enchantment" -> org.bukkit.enchantments.Enchantment.class;
+            case "entity_type" -> org.bukkit.entity.EntityType.class;
+            case "particle_type" -> org.bukkit.Particle.class;
+            case "damage_type" -> org.bukkit.damage.DamageType.class;
+            case "fluid" -> org.bukkit.Fluid.class;
+            case "menu" -> org.bukkit.inventory.MenuType.class;
+            case "instrument" -> org.bukkit.MusicInstrument.class;
+            case "jukebox_song" -> org.bukkit.JukeboxSong.class;
+            case "trim_material" -> org.bukkit.inventory.meta.trim.TrimMaterial.class;
+            case "trim_pattern" -> org.bukkit.inventory.meta.trim.TrimPattern.class;
+            case "game_event" -> org.bukkit.GameEvent.class;
+            case "structure" -> org.bukkit.generator.structure.Structure.class;
+            case "structure_type" -> org.bukkit.generator.structure.StructureType.class;
+            default -> null;
+        };
     }
 
     @SuppressWarnings("unchecked")

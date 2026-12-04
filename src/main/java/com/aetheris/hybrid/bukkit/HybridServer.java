@@ -127,6 +127,7 @@ public class HybridServer {
                     case "getPluginCommand" -> (args != null && args.length == 1 && args[0] instanceof String cmdName
                             && commandMap.getCommand(cmdName) instanceof PluginCommand pc) ? pc : null;
                     case "getScheduler" -> schedulerProxy;
+                    case "getGlobalRegionScheduler" -> scheduler.asGlobalRegionSchedulerProxy();
                     case "getAsyncScheduler" -> scheduler.asAsyncSchedulerProxy();
                     case "getServicesManager" -> servicesManager;
                     case "getMessenger" -> messenger;
@@ -167,6 +168,14 @@ public class HybridServer {
                                 if (bukkitName.equalsIgnoreCase(name)
                                         || sl.dimension().identifier().getPath().equalsIgnoreCase(name)) {
                                     yield HybridWrappers.wrapWorld(sl);
+                                }
+                            }
+                        }
+                        if (args != null && args.length == 1 && args[0] instanceof java.util.UUID uid) {
+                            for (ServerLevel sl : mcServer.getAllLevels()) {
+                                org.bukkit.World w = HybridWrappers.wrapWorld(sl);
+                                if (w != null && w.getUID().equals(uid)) {
+                                    yield w;
                                 }
                             }
                         }

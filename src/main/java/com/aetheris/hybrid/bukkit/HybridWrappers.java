@@ -53,6 +53,20 @@ public final class HybridWrappers {
                     case "getPlayers" -> level.players().stream().map(HybridWrappers::wrapPlayer).toList();
                     case "getEntities", "getLivingEntities" -> new ArrayList<>();
                     case "getLoadedChunks" -> new org.bukkit.Chunk[0];
+                    case "getChunkAt" -> {
+                        int cx = 0, cz = 0;
+                        if (args != null && args.length == 2) {
+                            cx = ((Number) args[0]).intValue();
+                            cz = ((Number) args[1]).intValue();
+                        } else if (args != null && args.length == 1 && args[0] instanceof Location l) {
+                            cx = l.getBlockX() >> 4;
+                            cz = l.getBlockZ() >> 4;
+                        } else if (args != null && args.length == 1 && args[0] instanceof Block b) {
+                            cx = b.getX() >> 4;
+                            cz = b.getZ() >> 4;
+                        }
+                        yield wrapChunk(level, (World) proxy, cx, cz);
+                    }
                     case "getBlockAt" -> {
                         if (args != null && args.length == 3) {
                             yield wrapBlock(level, new BlockPos((int) args[0], (int) args[1], (int) args[2]));
@@ -68,6 +82,28 @@ public final class HybridWrappers {
                     default -> defaultReturn(method.getReturnType());
                 }
         ));
+    }
+
+    public static org.bukkit.Chunk wrapChunk(ServerLevel level, World world, int cx, int cz) {
+        return (org.bukkit.Chunk) Proxy.newProxyInstance(
+                org.bukkit.Chunk.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.Chunk.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getX" -> cx;
+                    case "getZ" -> cz;
+                    case "getWorld" -> world;
+                    case "isLoaded" -> level.hasChunk(cx, cz);
+                    case "load" -> true;
+                    case "getEntities" -> new org.bukkit.entity.Entity[0];
+                    case "getTileEntities" -> new org.bukkit.block.BlockState[0];
+                    case "getBlock" -> args != null && args.length == 3
+                            ? wrapBlock(level, new BlockPos((cx << 4) + (int) args[0], (int) args[1], (cz << 4) + (int) args[2]))
+                            : null;
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> 31 * cx + cz;
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
     }
 
     public static Block wrapBlock(ServerLevel level, BlockPos pos) {

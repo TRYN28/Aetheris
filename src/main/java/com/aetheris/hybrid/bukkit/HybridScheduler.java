@@ -1,6 +1,7 @@
 package com.aetheris.hybrid.bukkit;
 
 import io.papermc.paper.threadedregions.scheduler.AsyncScheduler;
+import io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitScheduler;
@@ -126,6 +127,64 @@ public class HybridScheduler {
                         }
                     }
                     return defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    public GlobalRegionScheduler asGlobalRegionSchedulerProxy() {
+        return (GlobalRegionScheduler) Proxy.newProxyInstance(
+                GlobalRegionScheduler.class.getClassLoader(),
+                new Class<?>[]{GlobalRegionScheduler.class},
+                (proxy, method, args) -> {
+                    String m = method.getName();
+                    if (m.equals("execute") && args != null && args.length >= 2 && args[1] instanceof Runnable r) {
+                        schedule((Plugin) args[0], true, r, 0L, -1L);
+                        return null;
+                    }
+                    if (m.equals("run") && args != null && args.length >= 2 && args[1] instanceof Consumer<?> cons) {
+                        final ScheduledTask[] ref = new ScheduledTask[1];
+                        ScheduledJob job = (ScheduledJob) schedule((Plugin) args[0], true, () -> ((Consumer<ScheduledTask>) cons).accept(ref[0]), 0L, -1L);
+                        ref[0] = wrapBukkitAsScheduledTask(job);
+                        return ref[0];
+                    }
+                    if (m.equals("runDelayed") && args != null && args.length >= 3 && args[1] instanceof Consumer<?> cons) {
+                        long delay = ((Number) args[2]).longValue();
+                        final ScheduledTask[] ref = new ScheduledTask[1];
+                        ScheduledJob job = (ScheduledJob) schedule((Plugin) args[0], true, () -> ((Consumer<ScheduledTask>) cons).accept(ref[0]), delay, -1L);
+                        ref[0] = wrapBukkitAsScheduledTask(job);
+                        return ref[0];
+                    }
+                    if (m.equals("runAtFixedRate") && args != null && args.length >= 4 && args[1] instanceof Consumer<?> cons) {
+                        long delay = ((Number) args[2]).longValue();
+                        long period = ((Number) args[3]).longValue();
+                        final ScheduledTask[] ref = new ScheduledTask[1];
+                        ScheduledJob job = (ScheduledJob) schedule((Plugin) args[0], true, () -> ((Consumer<ScheduledTask>) cons).accept(ref[0]), delay, period);
+                        ref[0] = wrapBukkitAsScheduledTask(job);
+                        return ref[0];
+                    }
+                    if (m.equals("cancelTasks") && args != null && args.length == 1) {
+                        Plugin owner = (Plugin) args[0];
+                        jobs.values().removeIf(j -> j.owner == owner);
+                        return null;
+                    }
+                    return defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    private static ScheduledTask wrapBukkitAsScheduledTask(ScheduledJob job) {
+        return (ScheduledTask) Proxy.newProxyInstance(
+                ScheduledTask.class.getClassLoader(),
+                new Class<?>[]{ScheduledTask.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getOwningPlugin" -> job.owner;
+                    case "isCancelled" -> job.isCancelled();
+                    case "cancel" -> {
+                        job.cancel();
+                        yield ScheduledTask.CancelledState.CANCELLED_BY_CALLER;
+                    }
+                    default -> defaultReturn(method.getReturnType());
                 }
         );
     }

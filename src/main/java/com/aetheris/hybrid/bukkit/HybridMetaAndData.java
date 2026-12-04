@@ -24,9 +24,14 @@ import org.bukkit.inventory.ItemFactory;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.permissions.Permissible;
+import org.bukkit.permissions.Permission;
+import org.bukkit.permissions.PermissionAttachment;
+import org.bukkit.permissions.PermissionAttachmentInfo;
 import org.bukkit.persistence.PersistentDataAdapterContext;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.Plugin;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -52,8 +57,67 @@ public final class HybridMetaAndData {
     private static final Map<UUID, PersistentDataContainer> PLAYER_PDC = new ConcurrentHashMap<>();
     private static final Map<String, PersistentDataContainer> WORLD_PDC = new ConcurrentHashMap<>();
     private static final Map<BanList.Type, BanList> BAN_LISTS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Set<PermissionAttachment>> PLAYER_ATTACHMENTS = new ConcurrentHashMap<>();
 
     private HybridMetaAndData() {}
+
+    public static PermissionAttachment addAttachment(UUID uuid, Plugin plugin, Permissible permissible) {
+        PermissionAttachment att = new PermissionAttachment(plugin, permissible);
+        PLAYER_ATTACHMENTS.computeIfAbsent(uuid, k -> ConcurrentHashMap.newKeySet()).add(att);
+        return att;
+    }
+
+    public static void removeAttachment(UUID uuid, PermissionAttachment att) {
+        Set<PermissionAttachment> set = PLAYER_ATTACHMENTS.get(uuid);
+        if (set != null && att != null) set.remove(att);
+    }
+
+    public static boolean isPermissionSet(UUID uuid, String perm) {
+        if (perm == null) return false;
+        Set<PermissionAttachment> set = PLAYER_ATTACHMENTS.get(uuid);
+        if (set != null) {
+            for (PermissionAttachment att : set) {
+                if (att.getPermissions().containsKey(perm.toLowerCase())) return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasPermission(UUID uuid, String perm, boolean isOp) {
+        if (perm == null) return true;
+        String lower = perm.toLowerCase();
+        Set<PermissionAttachment> set = PLAYER_ATTACHMENTS.get(uuid);
+        if (set != null) {
+            Boolean resolved = null;
+            for (PermissionAttachment att : set) {
+                Boolean val = att.getPermissions().get(lower);
+                if (val != null) resolved = val;
+            }
+            if (resolved != null) return resolved;
+        }
+        if (isOp) return true;
+        Permission registered = org.bukkit.Bukkit.getPluginManager().getPermission(perm);
+        if (registered != null) {
+            return switch (registered.getDefault()) {
+                case TRUE -> true;
+                case FALSE -> false;
+                case OP -> false;
+                case NOT_OP -> true;
+            };
+        }
+        return true;
+    }
+
+    public static Set<PermissionAttachmentInfo> getEffectivePermissions(UUID uuid, Permissible permissible) {
+        Set<PermissionAttachmentInfo> out = new HashSet<>();
+        Set<PermissionAttachment> set = PLAYER_ATTACHMENTS.get(uuid);
+        if (set != null) {
+            for (PermissionAttachment att : set) {
+                att.getPermissions().forEach((k, v) -> out.add(new PermissionAttachmentInfo(permissible, k, att, v)));
+            }
+        }
+        return out;
+    }
 
     public static PersistentDataContainer getPlayerPdc(UUID uuid) {
         return PLAYER_PDC.computeIfAbsent(uuid, k -> createPdc());

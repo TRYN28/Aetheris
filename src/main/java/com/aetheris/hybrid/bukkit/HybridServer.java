@@ -168,6 +168,7 @@ public class HybridServer {
                 new Class<?>[]{Server.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> "Aetheris";
+                    case "getHandle", "getServer" -> mcServer;
                     case "getVersion" -> "1.0.0-26.3";
                     case "getBukkitVersion" -> "26.3-R0.1-SNAPSHOT";
                     case "getMinecraftVersion" -> "26.3";

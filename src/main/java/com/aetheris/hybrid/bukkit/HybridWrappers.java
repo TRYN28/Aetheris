@@ -1,9 +1,15 @@
 package com.aetheris.hybrid.bukkit;
 
 import com.destroystokyo.paper.profile.PlayerProfile;
+import com.destroystokyo.paper.profile.ProfileProperty;
+import com.mojang.authlib.properties.Property;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -11,6 +17,7 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import org.bukkit.Bukkit;
@@ -30,10 +37,19 @@ import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.permissions.Permissible;
+import org.bukkit.permissions.Permission;
+import org.bukkit.permissions.PermissionAttachment;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.scoreboard.DisplaySlot;
 import org.bukkit.scoreboard.Objective;
 import org.bukkit.scoreboard.Score;
@@ -75,6 +91,7 @@ public final class HybridWrappers {
                 new Class<?>[]{World.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> name;
+                    case "getHandle" -> level;
                     case "getUID" -> UUID.nameUUIDFromBytes(name.getBytes());
                     case "getEnvironment" -> {
                         if (level.dimension() == Level.NETHER) yield World.Environment.NETHER;
@@ -214,7 +231,34 @@ public final class HybridWrappers {
                     case "isOnline" -> !sp.hasDisconnected();
                     case "isDead" -> !sp.isAlive();
                     case "isOp" -> sp.level().getServer().getPlayerList().isOp(sp.nameAndId());
-                    case "hasPermission" -> true;
+                    case "hasPermission" -> {
+                        boolean isOp = sp.level().getServer().getPlayerList().isOp(sp.nameAndId());
+                        if (args != null && args.length == 1) {
+                            String perm = args[0] instanceof Permission p ? p.getName() : String.valueOf(args[0]);
+                            yield HybridMetaAndData.hasPermission(sp.getUUID(), perm, isOp);
+                        }
+                        yield isOp;
+                    }
+                    case "isPermissionSet" -> args != null && args.length == 1 && HybridMetaAndData.isPermissionSet(
+                            sp.getUUID(), args[0] instanceof Permission p ? p.getName() : String.valueOf(args[0]));
+                    case "addAttachment" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof Plugin plugin) {
+                            PermissionAttachment att = HybridMetaAndData.addAttachment(sp.getUUID(), plugin, (Permissible) proxy);
+                            if (args.length >= 3 && args[1] instanceof String pName && args[2] instanceof Boolean val) {
+                                att.setPermission(pName, val);
+                            }
+                            yield att;
+                        }
+                        yield null;
+                    }
+                    case "removeAttachment" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof PermissionAttachment att) {
+                            HybridMetaAndData.removeAttachment(sp.getUUID(), att);
+                        }
+                        yield null;
+                    }
+                    case "getEffectivePermissions" -> HybridMetaAndData.getEffectivePermissions(sp.getUUID(), (Permissible) proxy);
+                    case "getHandle" -> sp;
                     case "getWorld" -> wrapWorld(sp.level());
                     case "getLocation" -> new Location(wrapWorld(sp.level()), sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot());
                     case "getEyeLocation" -> new Location(wrapWorld(sp.level()), sp.getX(), sp.getY() + sp.getEyeHeight(), sp.getZ(), sp.getYRot(), sp.getXRot());
@@ -240,9 +284,19 @@ public final class HybridWrappers {
                     case "getInventory" -> wrapPlayerInventory(sp);
                     case "getEnderChest" -> wrapSimpleInventory(sp, 27);
                     case "openInventory" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof Inventory inv) {
-                            int rows = Math.max(1, Math.min(6, inv.getSize() / 9));
-                            SimpleContainer container = new SimpleContainer(rows * 9);
+                        Inventory targetInv = (args != null && args.length == 1 && args[0] instanceof Inventory inv)
+                                ? inv
+                                : HybridMetaAndData.createVirtualInventory((Player) proxy, 27, InventoryType.CHEST);
+                        InventoryView view = wrapInventoryView((Player) proxy, targetInv);
+                        InventoryOpenEvent openEv = new InventoryOpenEvent(view);
+                        Bukkit.getPluginManager().callEvent(openEv);
+                        if (!openEv.isCancelled()) {
+                            int rows = Math.max(1, Math.min(6, targetInv.getSize() / 9));
+                            int slots = rows * 9;
+                            SimpleContainer container = new SimpleContainer(slots);
+                            for (int i = 0; i < Math.min(slots, targetInv.getSize()); i++) {
+                                container.setItem(i, toNmsItem(targetInv.getItem(i)));
+                            }
                             sp.openMenu(new SimpleMenuProvider(
                                     (containerId, playerInv, p) -> new ChestMenu(
                                             rows == 1 ? net.minecraft.world.inventory.MenuType.GENERIC_9x1
@@ -251,17 +305,59 @@ public final class HybridWrappers {
                                                     : rows == 4 ? net.minecraft.world.inventory.MenuType.GENERIC_9x4
                                                     : rows == 5 ? net.minecraft.world.inventory.MenuType.GENERIC_9x5
                                                     : net.minecraft.world.inventory.MenuType.GENERIC_9x6,
-                                            containerId, playerInv, container, rows),
+                                            containerId, playerInv, container, rows) {
+                                        @Override
+                                        public void clicked(int slotId, int button, ContainerInput clickType, net.minecraft.world.entity.player.Player player) {
+                                            org.bukkit.event.inventory.ClickType bClick = button == 1
+                                                    ? org.bukkit.event.inventory.ClickType.RIGHT
+                                                    : org.bukkit.event.inventory.ClickType.LEFT;
+                                            InventoryClickEvent clickEv = new InventoryClickEvent(
+                                                    view, InventoryType.SlotType.CONTAINER, slotId, bClick, InventoryAction.PICKUP_ALL);
+                                            Bukkit.getPluginManager().callEvent(clickEv);
+                                            if (clickEv.isCancelled()) {
+                                                broadcastChanges();
+                                                return;
+                                            }
+                                            super.clicked(slotId, button, clickType, player);
+                                        }
+
+                                        @Override
+                                        public void removed(net.minecraft.world.entity.player.Player player) {
+                                            super.removed(player);
+                                            Bukkit.getPluginManager().callEvent(new InventoryCloseEvent(view));
+                                        }
+                                    },
                                     Component.literal("Menu")
                             ));
                         }
-                        yield wrapInventoryView((Player) proxy);
+                        yield view;
                     }
                     case "closeInventory" -> { sp.closeContainer(); yield null; }
                     case "getScoreboard" -> MAIN_SCOREBOARD;
                     case "setScoreboard" -> null;
                     case "getPersistentDataContainer" -> HybridMetaAndData.getPlayerPdc(sp.getUUID());
                     case "getPlayerProfile" -> HybridMetaAndData.createPlayerProfile(sp.getUUID(), sp.getScoreboardName(), sp.getGameProfile());
+                    case "setPlayerProfile" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof PlayerProfile pp) {
+                            try {
+                                var props = sp.getGameProfile().properties();
+                                props.removeAll("textures");
+                                for (ProfileProperty prop : pp.getProperties()) {
+                                    if ("textures".equals(prop.getName())) {
+                                        props.put("textures", new Property("textures", prop.getValue(), prop.getSignature()));
+                                    }
+                                }
+                                var srv = sp.level().getServer();
+                                var removePkt = new ClientboundPlayerInfoRemovePacket(List.of(sp.getUUID()));
+                                var addPkt = ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(sp));
+                                for (ServerPlayer online : srv.getPlayerList().getPlayers()) {
+                                    online.connection.send(removePkt);
+                                    online.connection.send(addPkt);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                        yield null;
+                    }
                     case "getAttribute" -> wrapAttributeInstance(args != null && args.length == 1 && args[0] instanceof Attribute a ? a : null);
                     case "getItemInHand" -> toBukkitItem(sp.getMainHandItem());
                     case "getGameMode" -> switch (sp.gameMode.getGameModeForPlayer()) {
@@ -413,8 +509,7 @@ public final class HybridWrappers {
         );
     }
 
-    private static InventoryView wrapInventoryView(Player player) {
-        Inventory top = HybridMetaAndData.createVirtualInventory(player, 27, org.bukkit.event.inventory.InventoryType.CHEST);
+    private static InventoryView wrapInventoryView(Player player, Inventory top) {
         return (InventoryView) Proxy.newProxyInstance(
                 InventoryView.class.getClassLoader(),
                 new Class<?>[]{InventoryView.class},
@@ -626,6 +721,19 @@ public final class HybridWrappers {
         Material mat = Material.matchMaterial(path);
         if (mat == null) mat = Material.STONE;
         return new ItemStack(mat, Math.max(1, nms.getCount()));
+    }
+
+    private static net.minecraft.world.item.ItemStack toNmsItem(ItemStack bukkit) {
+        if (bukkit == null || bukkit.getType() == Material.AIR) return net.minecraft.world.item.ItemStack.EMPTY;
+        var item = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(bukkit.getType().name().toLowerCase()));
+        net.minecraft.world.item.ItemStack nms = new net.minecraft.world.item.ItemStack(item, Math.max(1, bukkit.getAmount()));
+        if (bukkit.hasItemMeta()) {
+            var meta = bukkit.getItemMeta();
+            if (meta != null && meta.hasDisplayName()) {
+                nms.set(DataComponents.CUSTOM_NAME, Component.literal(meta.getDisplayName()));
+            }
+        }
+        return nms;
     }
 
     public static PlayerInventory wrapPlayerInventory(ServerPlayer sp) {

@@ -48,6 +48,21 @@ dependencies {
         exclude group: 'org.apache.logging.log4j'
         exclude group: 'it.unimi.dsi'
         exclude group: 'org.joml'
+        exclude group: 'org.apache.maven'
+        exclude group: 'org.apache.maven.resolver'
+        exclude group: 'org.apache.httpcomponents'
+        exclude group: 'commons-codec'
+        exclude group: 'org.apache.commons'
+        exclude group: 'commons-io'
+        exclude group: 'org.jspecify'
+        exclude group: 'com.mojang'
+        exclude group: 'io.netty'
+        exclude group: 'org.ow2.asm'
+        exclude group: 'net.sf.jopt-simple'
+        exclude group: 'net.java.dev.jna'
+        exclude group: 'com.electronwill.night-config'
+        exclude group: 'org.checkerframework'
+        exclude group: 'com.google.errorprone'
     }
 }
 

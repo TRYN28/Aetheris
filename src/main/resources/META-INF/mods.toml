@@ -1,0 +1,24 @@
+modLoader="javafml"
+loaderVersion="[66,)"
+license="MIT"
+
+[[mods]]
+modId="aetheris"
+version="1.0.0"
+displayName="Aetheris 26.3"
+authors="Aetheris Team"
+description='''Servidor hibrido Forge 26.3 + Bukkit/Paper API para ejecutar mods de Forge y plugins simultaneamente.'''
+
+[[dependencies.aetheris]]
+    modId="forge"
+    mandatory=true
+    versionRange="[66,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.aetheris]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[26.3,26.4,)"
+    ordering="NONE"
+    side="BOTH"

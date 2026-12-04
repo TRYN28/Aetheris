@@ -58,6 +58,12 @@ import org.bukkit.scoreboard.ScoreboardManager;
 import org.bukkit.scoreboard.Team;
 import org.bukkit.util.Vector;
 
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -611,7 +617,10 @@ public final class HybridWrappers {
                 new Class<?>[]{UnsafeValues.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getDataVersion" -> 4671;
-                    case "processClass" -> args != null && args.length >= 3 ? args[2] : null;
+                    case "processClass" -> {
+                        byte[] raw = args != null && args.length >= 3 && args[2] instanceof byte[] b ? b : null;
+                        yield raw != null ? rewriteLegacyPluginClass(raw) : null;
+                    }
                     case "isSupportedApiVersion" -> true;
                     case "fromLegacy" -> {
                         if (args != null && args.length >= 1) {
@@ -633,17 +642,67 @@ public final class HybridWrappers {
                         yield Material.STONE;
                     }
                     case "toLegacy" -> args != null && args.length >= 1 && args[0] instanceof Material m ? m : Material.STONE;
-                    case "serializeItem" -> new HashMap<String, Object>();
-                    case "deserializeItem" -> {
-                        if (args != null && args.length >= 1 && args[0] instanceof Map<?, ?> map && map.get("type") instanceof String t) {
-                            Material m = Material.matchMaterial(t);
-                            yield new ItemStack(m != null ? m : Material.STONE);
+                    case "serializeItem", "serializeStack" -> new HashMap<String, Object>();
+                    case "deserializeItem", "deserializeStack" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof Map<?, ?> map) {
+                            Object rawType = map.get("id") != null ? map.get("id") : map.get("type");
+                            String typeStr = rawType != null ? String.valueOf(rawType) : "STONE";
+                            if (typeStr.startsWith("minecraft:")) typeStr = typeStr.substring(10);
+                            Material m = Material.matchMaterial(typeStr);
+                            int amount = 1;
+                            Object rawAmt = map.get("count") != null ? map.get("count") : map.get("amount");
+                            if (rawAmt instanceof Number num) amount = Math.max(1, num.intValue());
+                            yield new ItemStack(m != null ? m : Material.STONE, amount);
                         }
                         yield new ItemStack(Material.STONE);
                     }
                     default -> defaultReturn(method.getReturnType());
                 }
         );
+    }
+
+    public static org.bukkit.Sound soundValueOf(String name) {
+        if (name == null || name.isBlank()) return org.bukkit.Sound.ENTITY_EXPERIENCE_ORB_PICKUP;
+        String key = name.trim().toLowerCase().replace('.', '_');
+        org.bukkit.Sound s = org.bukkit.Registry.SOUNDS.get(org.bukkit.NamespacedKey.minecraft(key));
+        return s != null ? s : org.bukkit.Sound.ENTITY_EXPERIENCE_ORB_PICKUP;
+    }
+
+    private static byte[] rewriteLegacyPluginClass(byte[] raw) {
+        try {
+            ClassReader cr = new ClassReader(raw);
+            ClassWriter cw = new ClassWriter(cr, 0);
+            final boolean[] modified = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+                @Override
+                public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean isInterface) {
+                            if (opcode == Opcodes.INVOKESTATIC
+                                    && "org/bukkit/Sound".equals(owner)
+                                    && "valueOf".equals(mName)
+                                    && "(Ljava/lang/String;)Lorg/bukkit/Sound;".equals(mDesc)) {
+                                modified[0] = true;
+                                super.visitMethodInsn(
+                                        Opcodes.INVOKESTATIC,
+                                        "com/aetheris/hybrid/bukkit/HybridWrappers",
+                                        "soundValueOf",
+                                        "(Ljava/lang/String;)Lorg/bukkit/Sound;",
+                                        false
+                                );
+                                return;
+                            }
+                            super.visitMethodInsn(opcode, owner, mName, mDesc, isInterface);
+                        }
+                    };
+                }
+            }, 0);
+            return modified[0] ? cw.toByteArray() : raw;
+        } catch (Throwable ignored) {
+            return raw;
+        }
     }
 
     private static final Scoreboard MAIN_SCOREBOARD = createScoreboard();

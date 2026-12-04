@@ -551,6 +551,34 @@ public final class HybridWrappers {
                     case "getDataVersion" -> 4671;
                     case "processClass" -> args != null && args.length >= 3 ? args[2] : null;
                     case "isSupportedApiVersion" -> true;
+                    case "fromLegacy" -> {
+                        if (args != null && args.length >= 1) {
+                            if (args[0] instanceof Material m) {
+                                String clean = m.name().startsWith("LEGACY_") ? m.name().substring(7) : m.name();
+                                Material matched = Material.matchMaterial(clean);
+                                yield matched != null ? matched : Material.STONE;
+                            }
+                            if (args[0] instanceof org.bukkit.material.MaterialData md) {
+                                Material m = md.getItemType();
+                                String clean = m.name().startsWith("LEGACY_") ? m.name().substring(7) : m.name();
+                                Material matched = Material.matchMaterial(clean);
+                                yield matched != null ? matched : Material.STONE;
+                            }
+                            if (args[0] instanceof org.bukkit.block.data.BlockData bd) {
+                                yield bd.getMaterial();
+                            }
+                        }
+                        yield Material.STONE;
+                    }
+                    case "toLegacy" -> args != null && args.length >= 1 && args[0] instanceof Material m ? m : Material.STONE;
+                    case "serializeItem" -> new HashMap<String, Object>();
+                    case "deserializeItem" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof Map<?, ?> map && map.get("type") instanceof String t) {
+                            Material m = Material.matchMaterial(t);
+                            yield new ItemStack(m != null ? m : Material.STONE);
+                        }
+                        yield new ItemStack(Material.STONE);
+                    }
                     default -> defaultReturn(method.getReturnType());
                 }
         );

@@ -163,9 +163,7 @@ public class HybridServer {
 
     @SuppressWarnings("deprecation")
     private Server createServerProxy() {
-        return (Server) Proxy.newProxyInstance(
-                Server.class.getClassLoader(),
-                new Class<?>[]{Server.class},
+        return org.bukkit.craftbukkit.v1_21_R3.CraftServerProxyFactory.createProxy(
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> "Aetheris";
                     case "getHandle", "getServer" -> mcServer;
@@ -275,6 +273,9 @@ public class HybridServer {
                                         || sl.dimension().identifier().getPath().equalsIgnoreCase(name)) {
                                     yield HybridWrappers.wrapWorld(sl);
                                 }
+                            }
+                            if (!name.isBlank()) {
+                                yield HybridWrappers.wrapWorld(mcServer.overworld());
                             }
                         }
                         if (args != null && args.length == 1 && args[0] instanceof java.util.UUID uid) {

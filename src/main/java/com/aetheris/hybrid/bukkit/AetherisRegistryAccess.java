@@ -5,9 +5,15 @@ import io.papermc.paper.registry.RegistryKey;
 import io.papermc.paper.registry.tag.Tag;
 import io.papermc.paper.registry.tag.TagKey;
 import net.kyori.adventure.key.Key;
+import org.bukkit.Color;
 import org.bukkit.Keyed;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeModifier;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 import java.lang.reflect.Proxy;
 import java.util.Collection;
@@ -105,12 +111,16 @@ public class AetherisRegistryAccess implements RegistryAccess {
         }
         String cacheKey = (type != null ? type.getName() : "Keyed") + ":" + nk;
         return keyedCache.computeIfAbsent(cacheKey, k -> {
+            if (type == PotionEffectType.class) {
+                return new AetherisPotionEffectType(nk);
+            }
             Class<?> iface = (type != null && type.isInterface()) ? type : Keyed.class;
             return Proxy.newProxyInstance(
                     iface.getClassLoader(),
                     new Class<?>[]{iface},
                     (proxy, method, args) -> switch (method.getName()) {
-                        case "getKey", "key" -> nk;
+                        case "getKey", "key", "getKeyOrNull" -> nk;
+                        case "asMaterial" -> Material.matchMaterial(nk.getKey().toUpperCase());
                         case "isAir" -> nk.getKey().equals("air") || nk.getKey().endsWith("_air");
                         case "hasCollision", "isSolid", "isOccluding" -> !nk.getKey().equals("air");
                         case "equals" -> args != null && args.length == 1 && proxy == args[0];
@@ -120,6 +130,80 @@ public class AetherisRegistryAccess implements RegistryAccess {
                     }
             );
         });
+    }
+
+    @SuppressWarnings("removal")
+    private static final class AetherisPotionEffectType extends PotionEffectType {
+        private final NamespacedKey key;
+
+        private AetherisPotionEffectType(NamespacedKey key) {
+            this.key = key;
+        }
+
+        @Override
+        public NamespacedKey getKey() {
+            return key;
+        }
+
+        @Override
+        public String translationKey() {
+            return "effect." + key.getNamespace() + "." + key.getKey();
+        }
+
+        @Override
+        public String getTranslationKey() {
+            return translationKey();
+        }
+
+        @Override
+        public PotionEffect createEffect(int duration, int amplifier) {
+            return new PotionEffect(this, duration, amplifier);
+        }
+
+        @Override
+        public boolean isInstant() {
+            return key.getKey().contains("instant");
+        }
+
+        @Override
+        public Color getColor() {
+            return Color.WHITE;
+        }
+
+        @Override
+        public double getDurationModifier() {
+            return 1.0;
+        }
+
+        @Override
+        public int getId() {
+            return Math.abs(key.hashCode()) % 100 + 1;
+        }
+
+        @Override
+        public String getName() {
+            return key.getKey().toUpperCase();
+        }
+
+        @Override
+        public Map<Attribute, AttributeModifier> getEffectAttributes() {
+            return Collections.emptyMap();
+        }
+
+        @Override
+        public double getAttributeModifierAmount(Attribute attribute, int amplifier) {
+            return 0.0;
+        }
+
+        @Override
+        public Category getEffectCategory() {
+            return Category.NEUTRAL;
+        }
+
+        @Override
+        public org.bukkit.potion.PotionEffectTypeCategory getCategory() {
+            return org.bukkit.potion.PotionEffectTypeCategory.NEUTRAL;
+        }
     }
 
     private static Object defaultReturn(Class<?> type) {

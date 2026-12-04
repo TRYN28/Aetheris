@@ -286,6 +286,17 @@ public class HybridServer {
                                 }
                             }
                         }
+                        if (args != null && args.length == 1 && args[0] instanceof net.kyori.adventure.key.Key k) {
+                            String val = k.value();
+                            for (ServerLevel sl : mcServer.getAllLevels()) {
+                                org.bukkit.World w = HybridWrappers.wrapWorld(sl);
+                                if (w != null && (w.getName().equalsIgnoreCase(val)
+                                        || sl.dimension().identifier().getPath().equalsIgnoreCase(val))) {
+                                    yield w;
+                                }
+                            }
+                            yield HybridWrappers.wrapWorld(mcServer.overworld());
+                        }
                         yield null;
                     }
                     case "broadcastMessage" -> {

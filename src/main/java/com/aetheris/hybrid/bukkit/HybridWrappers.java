@@ -91,6 +91,8 @@ public final class HybridWrappers {
                 new Class<?>[]{World.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> name;
+                    case "key", "getKey" -> org.bukkit.NamespacedKey.minecraft(name);
+                    case "getServer" -> Bukkit.getServer();
                     case "getHandle" -> level;
                     case "getUID" -> UUID.nameUUIDFromBytes(name.getBytes());
                     case "getEnvironment" -> {
@@ -147,6 +149,27 @@ public final class HybridWrappers {
                         yield list;
                     }
                     case "getPersistentDataContainer" -> HybridMetaAndData.getWorldPdc(name);
+                    case "spawn" -> {
+                        if (args != null && args.length >= 2 && args[0] instanceof Location loc && args[1] instanceof Class<?> clazz) {
+                            Entity spawned = wrapSpawnedEntity(clazz, loc);
+                            if (args.length >= 3 && args[2] instanceof java.util.function.Consumer c) {
+                                c.accept(spawned);
+                            }
+                            yield spawned;
+                        }
+                        yield null;
+                    }
+                    case "spawnEntity" -> {
+                        if (args != null && args.length >= 2 && args[0] instanceof Location loc && args[1] instanceof EntityType et) {
+                            Class<?> clazz = et.getEntityClass() != null ? et.getEntityClass() : Entity.class;
+                            yield wrapSpawnedEntity(clazz, loc);
+                        }
+                        yield null;
+                    }
+                    case "dropItem", "dropItemNaturally" -> args != null && args.length >= 1 && args[0] instanceof Location loc
+                            ? wrapSpawnedEntity(org.bukkit.entity.Item.class, loc) : null;
+                    case "strikeLightning", "strikeLightningEffect" -> args != null && args.length >= 1 && args[0] instanceof Location loc
+                            ? wrapSpawnedEntity(org.bukkit.entity.LightningStrike.class, loc) : null;
                     case "getLoadedChunks" -> new org.bukkit.Chunk[0];
                     case "getChunkAt" -> {
                         int cx = 0, cz = 0;
@@ -226,6 +249,7 @@ public final class HybridWrappers {
                 new Class<?>[]{Player.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> sp.getScoreboardName();
+                    case "getServer" -> Bukkit.getServer();
                     case "getDisplayName" -> sp.getDisplayName().getString();
                     case "getUniqueId" -> sp.getUUID();
                     case "isOnline" -> !sp.hasDisconnected();
@@ -447,11 +471,47 @@ public final class HybridWrappers {
     }
 
     public static org.bukkit.damage.DamageSource defaultDamageSource() {
+        return defaultDamageSource(org.bukkit.damage.DamageType.GENERIC);
+    }
+
+    public static org.bukkit.damage.DamageSource defaultDamageSource(org.bukkit.damage.DamageType dt) {
+        org.bukkit.damage.DamageType resolved = dt != null ? dt : org.bukkit.damage.DamageType.GENERIC;
         return (org.bukkit.damage.DamageSource) Proxy.newProxyInstance(
                 org.bukkit.damage.DamageSource.class.getClassLoader(),
                 new Class<?>[]{org.bukkit.damage.DamageSource.class},
                 (proxy, method, args) -> switch (method.getName()) {
-                    case "getDamageType" -> org.bukkit.damage.DamageType.GENERIC;
+                    case "getDamageType" -> resolved;
+                    default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Entity wrapSpawnedEntity(Class<?> clazz, Location loc) {
+        Class<?> iface = (clazz != null && clazz.isInterface() && Entity.class.isAssignableFrom(clazz))
+                ? clazz : Entity.class;
+        UUID uid = UUID.randomUUID();
+        AtomicReference<Location> currentLoc = new AtomicReference<>(loc);
+        AtomicReference<Boolean> valid = new AtomicReference<>(true);
+        return (Entity) Proxy.newProxyInstance(
+                iface.getClassLoader(),
+                new Class<?>[]{iface},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> uid;
+                    case "getServer" -> Bukkit.getServer();
+                    case "getLocation" -> currentLoc.get();
+                    case "getWorld" -> currentLoc.get().getWorld();
+                    case "teleport" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof Location l) currentLoc.set(l);
+                        yield true;
+                    }
+                    case "isValid" -> valid.get();
+                    case "isDead" -> !valid.get();
+                    case "remove" -> { valid.set(false); yield null; }
+                    case "getPassengers" -> new ArrayList<Entity>();
+                    case "getPersistentDataContainer" -> HybridMetaAndData.getPlayerPdc(uid);
+                    case "equals" -> args != null && args.length == 1 && proxy == args[0];
+                    case "hashCode" -> uid.hashCode();
                     default -> defaultReturn(method.getReturnType());
                 }
         );
@@ -466,6 +526,7 @@ public final class HybridWrappers {
                 new Class<?>[]{iface},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getUniqueId" -> e.getUUID();
+                    case "getServer" -> Bukkit.getServer();
                     case "getEntityId" -> e.getId();
                     case "getName" -> e.getName().getString();
                     case "getWorld" -> e.level() instanceof ServerLevel sl ? wrapWorld(sl) : null;
@@ -530,6 +591,7 @@ public final class HybridWrappers {
                 new Class<?>[]{ConsoleCommandSender.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getName" -> "CONSOLE";
+                    case "getServer" -> Bukkit.getServer();
                     case "isOp", "hasPermission" -> true;
                     case "sendMessage" -> {
                         if (args != null && args.length >= 1 && args[0] instanceof String s) {

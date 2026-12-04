@@ -97,7 +97,15 @@ public class AetherisInternalAPIBridge implements InternalAPIBridge {
 
     @Override
     public DamageSource.Builder createDamageSourceBuilder(DamageType damageType) {
-        return null;
+        return (DamageSource.Builder) Proxy.newProxyInstance(
+                DamageSource.Builder.class.getClassLoader(),
+                new Class<?>[]{DamageSource.Builder.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "withCausingEntity", "withDirectEntity", "withDamageLocation" -> proxy;
+                    case "build" -> HybridWrappers.defaultDamageSource(damageType);
+                    default -> proxy;
+                }
+        );
     }
 
     @Override

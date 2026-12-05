@@ -213,8 +213,25 @@ public final class AetherisMod {
         if (hybridServer == null || event.getEntity().level().isClientSide()) return false;
         if (event.getEntity() instanceof ServerPlayer sp) {
             Player bp = HybridWrappers.wrapPlayer(sp);
-            PlayerDeathEvent pde = new PlayerDeathEvent(bp, HybridWrappers.defaultDamageSource(), new ArrayList<>(), 0, "");
+            java.util.List<org.bukkit.inventory.ItemStack> drops = new ArrayList<>();
+            var inv = sp.getInventory();
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                var nms = inv.getItem(i);
+                if (!nms.isEmpty()) {
+                    org.bukkit.inventory.ItemStack bi = HybridWrappers.toBukkitItem(nms);
+                    if (bi != null) drops.add(bi);
+                }
+            }
+            PlayerDeathEvent pde = new PlayerDeathEvent(bp, HybridWrappers.defaultDamageSource(), drops, sp.totalExperience, "");
             hybridServer.getPluginManager().callEvent(pde);
+            if (!pde.getKeepInventory() && drops.isEmpty()) {
+                inv.clearContent();
+            }
+            if (!pde.getKeepLevel() && pde.getDroppedExp() == 0) {
+                sp.experienceLevel = 0;
+                sp.experienceProgress = 0.0f;
+                sp.totalExperience = 0;
+            }
         } else if (HybridWrappers.wrapEntity(event.getEntity()) instanceof org.bukkit.entity.LivingEntity le) {
             EntityDeathEvent ede = new EntityDeathEvent(le, HybridWrappers.defaultDamageSource(), new ArrayList<>(), 0);
             hybridServer.getPluginManager().callEvent(ede);

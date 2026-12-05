@@ -509,6 +509,16 @@ public final class HybridWrappers {
                         if (args != null && args.length == 1 && args[0] instanceof Number n) sp.giveExperienceLevels(n.intValue() - sp.experienceLevel);
                         yield null;
                     }
+                    case "getExp" -> sp.experienceProgress;
+                    case "setExp" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) sp.experienceProgress = n.floatValue();
+                        yield null;
+                    }
+                    case "getExpToLevel" -> sp.getXpNeededForNextLevel();
+                    case "giveExpLevels" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) sp.giveExperienceLevels(n.intValue());
+                        yield null;
+                    }
                     case "giveExp" -> {
                         if (args != null && args.length == 1 && args[0] instanceof Number n) sp.giveExperiencePoints(n.intValue());
                         yield null;
@@ -1293,7 +1303,7 @@ public final class HybridWrappers {
         );
     }
 
-    private static ItemStack toBukkitItem(net.minecraft.world.item.ItemStack nms) {
+    public static ItemStack toBukkitItem(net.minecraft.world.item.ItemStack nms) {
         if (nms == null || nms.isEmpty()) return null;
         String path = BuiltInRegistries.ITEM.getKey(nms.getItem()).getPath();
         Material mat = Material.matchMaterial(path);

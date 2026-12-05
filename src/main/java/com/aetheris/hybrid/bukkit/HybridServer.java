@@ -221,6 +221,20 @@ public class HybridServer {
                         BarStyle style = args != null && args.length >= 3 && args[2] instanceof BarStyle st ? st : BarStyle.SOLID;
                         yield HybridMetaAndData.createBossBar(title, color, style);
                     }
+                    case "createBlockData" -> {
+                        org.bukkit.Material mat = args != null && args.length >= 1 && args[0] instanceof org.bukkit.Material m
+                                ? m : org.bukkit.Material.STONE;
+                        yield (org.bukkit.block.data.BlockData) Proxy.newProxyInstance(
+                                org.bukkit.block.data.BlockData.class.getClassLoader(),
+                                new Class<?>[]{org.bukkit.block.data.BlockData.class},
+                                (p, mth, a) -> switch (mth.getName()) {
+                                    case "getMaterial" -> mat;
+                                    case "getAsString" -> "minecraft:" + mat.name().toLowerCase();
+                                    case "clone" -> p;
+                                    default -> defaultReturn(mth.getReturnType());
+                                }
+                        );
+                    }
                     case "getOfflinePlayer" -> {
                         if (args != null && args.length == 1) {
                             if (args[0] instanceof UUID u) yield HybridMetaAndData.createOfflinePlayer(mcServer, u, null);

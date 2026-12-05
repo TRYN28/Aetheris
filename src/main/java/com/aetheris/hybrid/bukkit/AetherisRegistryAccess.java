@@ -121,6 +121,16 @@ public class AetherisRegistryAccess implements RegistryAccess {
                     (proxy, method, args) -> switch (method.getName()) {
                         case "getKey", "key", "getKeyOrNull" -> nk;
                         case "asMaterial" -> Material.matchMaterial(nk.getKey().toUpperCase());
+                        case "createItemStack" -> {
+                            int amt = args != null && args.length >= 1 && args[0] instanceof Number n ? n.intValue() : 1;
+                            Material m = Material.matchMaterial(nk.getKey().toUpperCase());
+                            org.bukkit.inventory.ItemStack is = new HybridMetaAndData.AetherisItemStack(m != null ? m : Material.STONE, amt);
+                            if (args != null && args.length >= 2 && args[1] instanceof java.util.function.Consumer c) {
+                                c.accept(is.getItemMeta());
+                            }
+                            yield is;
+                        }
+                        case "getMaxStackSize" -> 64;
                         case "isAir" -> nk.getKey().equals("air") || nk.getKey().endsWith("_air");
                         case "hasCollision", "isSolid", "isOccluding" -> !nk.getKey().equals("air");
                         case "equals" -> args != null && args.length == 1 && proxy == args[0];

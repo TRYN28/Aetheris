@@ -55,6 +55,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 public final class HybridMetaAndData {
 
@@ -632,5 +633,166 @@ public final class HybridMetaAndData {
         if (type == byte.class) return (byte) 0;
         if (type == short.class) return (short) 0;
         return null;
+    }
+
+    public static final class AetherisItemStack extends ItemStack {
+        private Material type;
+        private int amount;
+        private ItemMeta itemMeta;
+        private final PersistentDataContainer pdc = createPdc();
+
+        public AetherisItemStack(Material type, int amount) {
+            super();
+            this.type = type != null ? type : Material.AIR;
+            this.amount = Math.max(0, amount);
+        }
+
+        @Override
+        public Material getType() {
+            return type;
+        }
+
+        @Override
+        public void setType(Material type) {
+            this.type = type != null ? type : Material.AIR;
+        }
+
+        @Override
+        public ItemStack withType(Material type) {
+            AetherisItemStack copy = new AetherisItemStack(type, this.amount);
+            copy.itemMeta = this.itemMeta;
+            return copy;
+        }
+
+        @Override
+        public int getAmount() {
+            return amount;
+        }
+
+        @Override
+        public void setAmount(int amount) {
+            this.amount = Math.max(0, amount);
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return type == Material.AIR || amount <= 0;
+        }
+
+        @Override
+        public int getMaxStackSize() {
+            return type != null ? type.getMaxStackSize() : 64;
+        }
+
+        @Override
+        public boolean hasItemMeta() {
+            return itemMeta != null;
+        }
+
+        @Override
+        public ItemMeta getItemMeta() {
+            if (type == Material.AIR) return null;
+            if (itemMeta == null) {
+                itemMeta = createItemMeta(type);
+            }
+            return itemMeta;
+        }
+
+        @Override
+        public boolean setItemMeta(ItemMeta itemMeta) {
+            this.itemMeta = itemMeta;
+            return true;
+        }
+
+        @Override
+        public void addEnchantment(Enchantment ench, int level) {
+            ItemMeta m = getItemMeta();
+            if (m != null) m.addEnchant(ench, level, false);
+        }
+
+        @Override
+        public void addUnsafeEnchantment(Enchantment ench, int level) {
+            ItemMeta m = getItemMeta();
+            if (m != null) m.addEnchant(ench, level, true);
+        }
+
+        @Override
+        public int removeEnchantment(Enchantment ench) {
+            ItemMeta m = getItemMeta();
+            if (m == null) return 0;
+            int prev = m.getEnchantLevel(ench);
+            m.removeEnchant(ench);
+            return prev;
+        }
+
+        @Override
+        public Map<Enchantment, Integer> getEnchantments() {
+            ItemMeta m = itemMeta;
+            return m != null ? m.getEnchants() : Collections.emptyMap();
+        }
+
+        @Override
+        public int getEnchantmentLevel(Enchantment ench) {
+            ItemMeta m = itemMeta;
+            return m != null ? m.getEnchantLevel(ench) : 0;
+        }
+
+        @Override
+        public boolean containsEnchantment(Enchantment ench) {
+            ItemMeta m = itemMeta;
+            return m != null && m.hasEnchant(ench);
+        }
+
+        @Override
+        public io.papermc.paper.persistence.PersistentDataContainerView getPersistentDataContainer() {
+            return itemMeta != null ? itemMeta.getPersistentDataContainer() : pdc;
+        }
+
+        @Override
+        public boolean editPersistentDataContainer(Consumer<PersistentDataContainer> consumer) {
+            ItemMeta m = getItemMeta();
+            if (m != null && consumer != null) {
+                consumer.accept(m.getPersistentDataContainer());
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        public ItemStack clone() {
+            AetherisItemStack copy = new AetherisItemStack(this.type, this.amount);
+            copy.itemMeta = this.itemMeta;
+            return copy;
+        }
+
+        @Override
+        public boolean isSimilar(ItemStack stack) {
+            return stack != null && stack.getType() == this.type;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) return true;
+            if (!(obj instanceof ItemStack other)) return false;
+            return other.getType() == this.type && other.getAmount() == this.amount;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(type, amount);
+        }
+
+        @Override
+        public Map<String, Object> serialize() {
+            Map<String, Object> map = new HashMap<>();
+            map.put("type", type.name());
+            map.put("amount", amount);
+            return map;
+        }
+
+        @Override
+        public String toString() {
+            return "ItemStack{" + type.name() + " x " + amount + "}";
+        }
     }
 }

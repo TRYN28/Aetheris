@@ -7,8 +7,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundClearTitlesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -81,10 +86,16 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class HybridWrappers {
 
     private static final Map<UUID, Player> PLAYER_CACHE = new HashMap<>();
+    private static final Map<UUID, ServerPlayer> NMS_PLAYER_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, World> WORLD_CACHE = new HashMap<>();
     private static volatile MinecraftServer mcServerRef;
 
     private HybridWrappers() {}
+
+    public static ServerPlayer unwrapPlayer(Player player) {
+        if (player == null) return null;
+        return NMS_PLAYER_CACHE.get(player.getUniqueId());
+    }
 
     public static void setMinecraftServer(MinecraftServer server) {
         mcServerRef = server;
@@ -255,6 +266,7 @@ public final class HybridWrappers {
 
     public static Player wrapPlayer(ServerPlayer sp) {
         if (sp == null) return null;
+        NMS_PLAYER_CACHE.put(sp.getUUID(), sp);
         return PLAYER_CACHE.compute(sp.getUUID(), (id, existing) -> (Player) Proxy.newProxyInstance(
                 Player.class.getClassLoader(),
                 new Class<?>[]{Player.class},
@@ -453,19 +465,53 @@ public final class HybridWrappers {
                         yield null;
                     }
                     case "getBedSpawnLocation", "getRespawnLocation" -> new Location(wrapWorld(sp.level()), 0, 64, 0);
-                    case "sendActionBar" -> {
-                        if (args != null && args.length >= 1 && args[0] instanceof String s) {
-                            sp.sendSystemMessage(Component.literal(s));
+                    case "sendTitle" -> {
+                        String title = args != null && args.length >= 1 && args[0] != null ? String.valueOf(args[0]) : "";
+                        String sub = args != null && args.length >= 2 && args[1] != null ? String.valueOf(args[1]) : "";
+                        int fadeIn = args != null && args.length >= 3 && args[2] instanceof Number n ? n.intValue() : 10;
+                        int stay = args != null && args.length >= 4 && args[3] instanceof Number n ? n.intValue() : 70;
+                        int fadeOut = args != null && args.length >= 5 && args[4] instanceof Number n ? n.intValue() : 20;
+                        sp.connection.send(new ClientboundSetTitlesAnimationPacket(fadeIn, stay, fadeOut));
+                        sp.connection.send(new ClientboundSetTitleTextPacket(Component.literal(title)));
+                        sp.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(sub)));
+                        yield null;
+                    }
+                    case "showTitle" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof net.kyori.adventure.title.Title advTitle) {
+                            String t = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().serialize(advTitle.title());
+                            String s = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().serialize(advTitle.subtitle());
+                            sp.connection.send(new ClientboundSetTitlesAnimationPacket(10, 70, 20));
+                            sp.connection.send(new ClientboundSetTitleTextPacket(Component.literal(t)));
+                            sp.connection.send(new ClientboundSetSubtitleTextPacket(Component.literal(s)));
                         }
                         yield null;
                     }
+                    case "resetTitle" -> {
+                        sp.connection.send(new ClientboundClearTitlesPacket(true));
+                        yield null;
+                    }
+                    case "sendActionBar" -> {
+                        String text = extractLegacyText(args != null && args.length >= 1 ? args[0] : null);
+                        if (text != null) {
+                            sp.connection.send(new ClientboundSetActionBarTextPacket(Component.literal(text)));
+                        }
+                        yield null;
+                    }
+                    case "spigot" -> createPlayerSpigot(sp);
                     case "setHealth" -> {
                         if (args != null && args.length == 1) sp.setHealth(((Number) args[0]).floatValue());
                         yield null;
                     }
                     case "sendMessage" -> {
-                        if (args != null && args.length >= 1 && args[0] instanceof String s) {
-                            sp.sendSystemMessage(Component.literal(s));
+                        if (args != null && args.length >= 1) {
+                            if (args[0] instanceof String[] arr) {
+                                for (String line : arr) {
+                                    if (line != null) sp.sendSystemMessage(Component.literal(line));
+                                }
+                            } else {
+                                String msg = extractLegacyText(args[0]);
+                                if (msg != null) sp.sendSystemMessage(Component.literal(msg));
+                            }
                         }
                         yield null;
                     }
@@ -486,6 +532,52 @@ public final class HybridWrappers {
 
     public static void evictPlayer(UUID uuid) {
         PLAYER_CACHE.remove(uuid);
+        NMS_PLAYER_CACHE.remove(uuid);
+    }
+
+    private static String extractLegacyText(Object obj) {
+        if (obj == null) return null;
+        if (obj instanceof String s) return s;
+        if (obj instanceof net.kyori.adventure.text.Component c) {
+            return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().serialize(c);
+        }
+        if (obj instanceof net.md_5.bungee.api.chat.BaseComponent bc) {
+            return bc.toLegacyText();
+        }
+        if (obj instanceof net.md_5.bungee.api.chat.BaseComponent[] arr) {
+            return net.md_5.bungee.api.chat.BaseComponent.toLegacyText(arr);
+        }
+        return String.valueOf(obj);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Player.Spigot createPlayerSpigot(ServerPlayer sp) {
+        return new Player.Spigot() {
+            @Override
+            public void sendMessage(net.md_5.bungee.api.ChatMessageType position, net.md_5.bungee.api.chat.BaseComponent... components) {
+                String text = net.md_5.bungee.api.chat.BaseComponent.toLegacyText(components);
+                if (position == net.md_5.bungee.api.ChatMessageType.ACTION_BAR) {
+                    sp.connection.send(new ClientboundSetActionBarTextPacket(Component.literal(text)));
+                } else {
+                    sp.sendSystemMessage(Component.literal(text));
+                }
+            }
+
+            @Override
+            public void sendMessage(net.md_5.bungee.api.ChatMessageType position, net.md_5.bungee.api.chat.BaseComponent component) {
+                sendMessage(position, new net.md_5.bungee.api.chat.BaseComponent[]{component});
+            }
+
+            @Override
+            public void sendMessage(net.md_5.bungee.api.chat.BaseComponent... components) {
+                sp.sendSystemMessage(Component.literal(net.md_5.bungee.api.chat.BaseComponent.toLegacyText(components)));
+            }
+
+            @Override
+            public void sendMessage(net.md_5.bungee.api.chat.BaseComponent component) {
+                sp.sendSystemMessage(Component.literal(component != null ? component.toLegacyText() : ""));
+            }
+        };
     }
 
     public static org.bukkit.damage.DamageSource defaultDamageSource() {

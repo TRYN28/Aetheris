@@ -4,8 +4,11 @@ import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerBossEvent;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.BossEvent;
 import org.bukkit.BanEntry;
 import org.bukkit.BanList;
 import org.bukkit.Color;
@@ -422,6 +425,12 @@ public final class HybridMetaAndData {
         AtomicReference<Double> progress = new AtomicReference<>(1.0);
         AtomicBoolean visible = new AtomicBoolean(true);
         Set<Player> players = ConcurrentHashMap.newKeySet();
+        ServerBossEvent mcBar = new ServerBossEvent(
+                UUID.randomUUID(),
+                Component.literal(title.get()),
+                toMcColor(color.get()),
+                toMcOverlay(style.get())
+        );
 
         return (BossBar) Proxy.newProxyInstance(
                 BossBar.class.getClassLoader(),
@@ -429,42 +438,92 @@ public final class HybridMetaAndData {
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getTitle" -> title.get();
                     case "setTitle" -> {
-                        title.set(args != null && args.length == 1 && args[0] instanceof String s ? s : "");
+                        String t = args != null && args.length == 1 && args[0] instanceof String s ? s : "";
+                        title.set(t);
+                        mcBar.setName(Component.literal(t));
                         yield null;
                     }
                     case "getColor" -> color.get();
                     case "setColor" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof BarColor c) color.set(c);
+                        if (args != null && args.length == 1 && args[0] instanceof BarColor c) {
+                            color.set(c);
+                            mcBar.setColor(toMcColor(c));
+                        }
                         yield null;
                     }
                     case "getStyle" -> style.get();
                     case "setStyle" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof BarStyle s) style.set(s);
+                        if (args != null && args.length == 1 && args[0] instanceof BarStyle s) {
+                            style.set(s);
+                            mcBar.setOverlay(toMcOverlay(s));
+                        }
                         yield null;
                     }
                     case "getProgress" -> progress.get();
                     case "setProgress" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof Number n) progress.set(n.doubleValue());
+                        if (args != null && args.length == 1 && args[0] instanceof Number n) {
+                            double d = Math.max(0.0, Math.min(1.0, n.doubleValue()));
+                            progress.set(d);
+                            mcBar.setProgress((float) d);
+                        }
                         yield null;
                     }
                     case "isVisible" -> visible.get();
                     case "setVisible" -> {
-                        visible.set(args != null && args.length == 1 && Boolean.TRUE.equals(args[0]));
+                        boolean v = args != null && args.length == 1 && Boolean.TRUE.equals(args[0]);
+                        visible.set(v);
+                        mcBar.setVisible(v);
                         yield null;
                     }
                     case "addPlayer" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof Player p) players.add(p);
+                        if (args != null && args.length == 1 && args[0] instanceof Player p) {
+                            players.add(p);
+                            ServerPlayer sp = HybridWrappers.unwrapPlayer(p);
+                            if (sp != null) mcBar.addPlayer(sp);
+                        }
                         yield null;
                     }
                     case "removePlayer" -> {
-                        if (args != null && args.length == 1 && args[0] instanceof Player p) players.remove(p);
+                        if (args != null && args.length == 1 && args[0] instanceof Player p) {
+                            players.remove(p);
+                            ServerPlayer sp = HybridWrappers.unwrapPlayer(p);
+                            if (sp != null) mcBar.removePlayer(sp);
+                        }
                         yield null;
                     }
-                    case "removeAll" -> { players.clear(); yield null; }
+                    case "removeAll" -> {
+                        players.clear();
+                        mcBar.removeAllPlayers();
+                        yield null;
+                    }
                     case "getPlayers" -> new ArrayList<>(players);
                     default -> defaultReturn(method.getReturnType());
                 }
         );
+    }
+
+    private static BossEvent.BossBarColor toMcColor(BarColor c) {
+        if (c == null) return BossEvent.BossBarColor.PURPLE;
+        return switch (c) {
+            case PINK -> BossEvent.BossBarColor.PINK;
+            case BLUE -> BossEvent.BossBarColor.BLUE;
+            case RED -> BossEvent.BossBarColor.RED;
+            case GREEN -> BossEvent.BossBarColor.GREEN;
+            case YELLOW -> BossEvent.BossBarColor.YELLOW;
+            case WHITE -> BossEvent.BossBarColor.WHITE;
+            default -> BossEvent.BossBarColor.PURPLE;
+        };
+    }
+
+    private static BossEvent.BossBarOverlay toMcOverlay(BarStyle s) {
+        if (s == null) return BossEvent.BossBarOverlay.PROGRESS;
+        return switch (s) {
+            case SEGMENTED_6 -> BossEvent.BossBarOverlay.NOTCHED_6;
+            case SEGMENTED_10 -> BossEvent.BossBarOverlay.NOTCHED_10;
+            case SEGMENTED_12 -> BossEvent.BossBarOverlay.NOTCHED_12;
+            case SEGMENTED_20 -> BossEvent.BossBarOverlay.NOTCHED_20;
+            default -> BossEvent.BossBarOverlay.PROGRESS;
+        };
     }
 
     public static OfflinePlayer createOfflinePlayer(MinecraftServer mcServer, UUID uuid, String name) {

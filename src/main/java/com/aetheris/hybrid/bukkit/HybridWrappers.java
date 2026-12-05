@@ -20,11 +20,15 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.SimpleMenuProvider;
+import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.levelgen.Heightmap;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Difficulty;
@@ -122,10 +126,33 @@ public final class HybridWrappers {
                         if (level.dimension() == Level.END) yield World.Environment.THE_END;
                         yield World.Environment.NORMAL;
                     }
-                    case "getTime" -> level.getGameTime() % 24000L;
+                    case "getTime" -> level.getOverworldClockTime() % 24000L;
                     case "setTime" -> null;
-                    case "getFullTime" -> level.getGameTime();
+                    case "getFullTime" -> level.getOverworldClockTime();
                     case "setFullTime" -> null;
+                    case "getHighestBlockYAt" -> {
+                        int x = 0, z = 0;
+                        if (args != null && args.length >= 2 && args[0] instanceof Number nx && args[1] instanceof Number nz) {
+                            x = nx.intValue();
+                            z = nz.intValue();
+                        } else if (args != null && args.length >= 1 && args[0] instanceof Location l) {
+                            x = l.getBlockX();
+                            z = l.getBlockZ();
+                        }
+                        yield level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+                    }
+                    case "getHighestBlockAt" -> {
+                        int x = 0, z = 0;
+                        if (args != null && args.length >= 2 && args[0] instanceof Number nx && args[1] instanceof Number nz) {
+                            x = nx.intValue();
+                            z = nz.intValue();
+                        } else if (args != null && args.length >= 1 && args[0] instanceof Location l) {
+                            x = l.getBlockX();
+                            z = l.getBlockZ();
+                        }
+                        int y = Math.max(level.getMinY(), level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1);
+                        yield wrapBlock(level, new BlockPos(x, y, z));
+                    }
                     case "hasStorm" -> level.isRaining();
                     case "isThundering" -> level.isThundering();
                     case "getDifficulty" -> switch (level.getDifficulty()) {
@@ -173,7 +200,7 @@ public final class HybridWrappers {
                     case "getPersistentDataContainer" -> HybridMetaAndData.getWorldPdc(name);
                     case "spawn" -> {
                         if (args != null && args.length >= 2 && args[0] instanceof Location loc && args[1] instanceof Class<?> clazz) {
-                            Entity spawned = wrapSpawnedEntity(clazz, loc);
+                            Entity spawned = spawnEntityByClass(level, loc, clazz);
                             if (args.length >= 3 && args[2] instanceof java.util.function.Consumer c) {
                                 c.accept(spawned);
                             }
@@ -184,12 +211,19 @@ public final class HybridWrappers {
                     case "spawnEntity" -> {
                         if (args != null && args.length >= 2 && args[0] instanceof Location loc && args[1] instanceof EntityType et) {
                             Class<?> clazz = et.getEntityClass() != null ? et.getEntityClass() : Entity.class;
-                            yield wrapSpawnedEntity(clazz, loc);
+                            yield spawnRealEntity(level, loc, et, clazz);
                         }
                         yield null;
                     }
-                    case "dropItem", "dropItemNaturally" -> args != null && args.length >= 1 && args[0] instanceof Location loc
-                            ? wrapSpawnedEntity(org.bukkit.entity.Item.class, loc) : null;
+                    case "dropItem", "dropItemNaturally" -> {
+                        if (args != null && args.length >= 2 && args[0] instanceof Location loc && args[1] instanceof ItemStack is) {
+                            ItemEntity ie = new ItemEntity(level, loc.getX(), loc.getY(), loc.getZ(), toNmsItem(is));
+                            level.addFreshEntity(ie);
+                            yield wrapEntity(ie, org.bukkit.entity.Item.class);
+                        }
+                        yield args != null && args.length >= 1 && args[0] instanceof Location loc
+                                ? wrapSpawnedEntity(org.bukkit.entity.Item.class, loc) : null;
+                    }
                     case "strikeLightning", "strikeLightningEffect" -> args != null && args.length >= 1 && args[0] instanceof Location loc
                             ? wrapSpawnedEntity(org.bukkit.entity.LightningStrike.class, loc) : null;
                     case "getLoadedChunks" -> new org.bukkit.Chunk[0];
@@ -256,7 +290,30 @@ public final class HybridWrappers {
                     case "getZ" -> pos.getZ();
                     case "getWorld" -> wrapWorld(level);
                     case "getLocation" -> new Location(wrapWorld(level), pos.getX(), pos.getY(), pos.getZ());
-                    case "getType" -> Material.STONE;
+                    case "getType" -> {
+                        String path = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath();
+                        Material m = Material.matchMaterial(path);
+                        yield m != null ? m : Material.STONE;
+                    }
+                    case "setType" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof Material m) {
+                            var mcBlock = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace(m.name().toLowerCase()));
+                            level.setBlock(pos, mcBlock.defaultBlockState(), 3);
+                        }
+                        yield null;
+                    }
+                    case "isEmpty" -> level.getBlockState(pos).isAir();
+                    case "isLiquid" -> !level.getBlockState(pos).getFluidState().isEmpty();
+                    case "isPassable" -> level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+                    case "getRelative" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof org.bukkit.block.BlockFace bf) {
+                            yield wrapBlock(level, pos.offset(bf.getModX(), bf.getModY(), bf.getModZ()));
+                        }
+                        if (args != null && args.length == 3 && args[0] instanceof Number dx && args[1] instanceof Number dy && args[2] instanceof Number dz) {
+                            yield wrapBlock(level, pos.offset(dx.intValue(), dy.intValue(), dz.intValue()));
+                        }
+                        yield proxy;
+                    }
                     case "equals" -> args != null && args.length == 1 && proxy == args[0];
                     case "hashCode" -> pos.hashCode();
                     default -> defaultReturn(method.getReturnType());
@@ -628,9 +685,22 @@ public final class HybridWrappers {
     }
 
     public static Entity wrapEntity(net.minecraft.world.entity.Entity e) {
+        return wrapEntity(e, null);
+    }
+
+    public static Entity wrapEntity(net.minecraft.world.entity.Entity e, Class<?> extraIface) {
         if (e == null) return null;
         if (e instanceof ServerPlayer sp) return wrapPlayer(sp);
-        Class<?> iface = (e instanceof LivingEntity) ? org.bukkit.entity.LivingEntity.class : Entity.class;
+        Class<?> iface;
+        if (extraIface != null && extraIface.isInterface() && Entity.class.isAssignableFrom(extraIface)) {
+            iface = extraIface;
+        } else if (e instanceof Mob) {
+            iface = org.bukkit.entity.Mob.class;
+        } else if (e instanceof LivingEntity) {
+            iface = org.bukkit.entity.LivingEntity.class;
+        } else {
+            iface = Entity.class;
+        }
         return (Entity) Proxy.newProxyInstance(
                 iface.getClassLoader(),
                 new Class<?>[]{iface},
@@ -639,10 +709,36 @@ public final class HybridWrappers {
                     case "getServer" -> Bukkit.getServer();
                     case "getEntityId" -> e.getId();
                     case "getName" -> e.getName().getString();
+                    case "getCustomName" -> e.getCustomName() != null ? e.getCustomName().getString() : null;
+                    case "setCustomName" -> {
+                        if (args != null && args.length == 1) {
+                            e.setCustomName(args[0] instanceof String s ? Component.literal(s) : null);
+                        }
+                        yield null;
+                    }
+                    case "setCustomNameVisible" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Boolean b) e.setCustomNameVisible(b);
+                        yield null;
+                    }
+                    case "isCustomNameVisible" -> e.isCustomNameVisible();
                     case "getWorld" -> e.level() instanceof ServerLevel sl ? wrapWorld(sl) : null;
                     case "getLocation" -> new Location(
                             e.level() instanceof ServerLevel sl ? wrapWorld(sl) : null,
                             e.getX(), e.getY(), e.getZ(), e.getYRot(), e.getXRot());
+                    case "teleport" -> {
+                        if (args != null && args.length >= 1 && args[0] instanceof Location l) {
+                            e.setPos(l.getX(), l.getY(), l.getZ());
+                            yield true;
+                        }
+                        yield false;
+                    }
+                    case "getVelocity" -> new Vector(e.getDeltaMovement().x, e.getDeltaMovement().y, e.getDeltaMovement().z);
+                    case "setVelocity" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Vector v) {
+                            e.setDeltaMovement(v.getX(), v.getY(), v.getZ());
+                        }
+                        yield null;
+                    }
                     case "isDead" -> !e.isAlive();
                     case "isValid" -> e.isAlive() && !e.isRemoved();
                     case "remove" -> { e.discard(); yield null; }
@@ -654,12 +750,55 @@ public final class HybridWrappers {
                         }
                         yield null;
                     }
+                    case "getAttribute" -> wrapAttributeInstance(args != null && args.length == 1 && args[0] instanceof Attribute a ? a : null);
+                    case "setAI", "setAware" -> {
+                        if (e instanceof Mob m && args != null && args.length == 1 && args[0] instanceof Boolean b) {
+                            m.setNoAi(!b);
+                        }
+                        yield null;
+                    }
+                    case "setPersistenceRequired", "setRemoveWhenFarAway" -> {
+                        if (e instanceof Mob m && args != null && args.length == 1 && args[0] instanceof Boolean b) {
+                            if ("setPersistenceRequired".equals(method.getName()) ? b : !b) m.setPersistenceRequired();
+                        }
+                        yield null;
+                    }
+                    case "getPassengers" -> new ArrayList<Entity>();
                     case "getPersistentDataContainer" -> HybridMetaAndData.getPlayerPdc(e.getUUID());
                     case "equals" -> args != null && args.length == 1 && proxy == args[0];
                     case "hashCode" -> e.getUUID().hashCode();
                     default -> defaultReturn(method.getReturnType());
                 }
         );
+    }
+
+    private static Entity spawnEntityByClass(ServerLevel level, Location loc, Class<?> clazz) {
+        if (clazz != null) {
+            for (EntityType et : EntityType.values()) {
+                if (et.getEntityClass() != null && et.getEntityClass().equals(clazz)) {
+                    return spawnRealEntity(level, loc, et, clazz);
+                }
+            }
+        }
+        return wrapSpawnedEntity(clazz, loc);
+    }
+
+    private static Entity spawnRealEntity(ServerLevel level, Location loc, EntityType et, Class<?> clazz) {
+        try {
+            String keyPath = et.getKey().getKey();
+            var mcType = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.withDefaultNamespace(keyPath));
+            if (mcType != null) {
+                net.minecraft.world.entity.Entity spawned = mcType.create(level, EntitySpawnReason.COMMAND);
+                if (spawned != null) {
+                    spawned.setPos(loc.getX(), loc.getY(), loc.getZ());
+                    spawned.setYRot(loc.getYaw());
+                    spawned.setXRot(loc.getPitch());
+                    level.addFreshEntity(spawned);
+                    return wrapEntity(spawned, clazz);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return wrapSpawnedEntity(clazz, loc);
     }
 
     private static AttributeInstance wrapAttributeInstance(Attribute attr) {

@@ -10,7 +10,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundClearTitlesPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoRemovePacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundResetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
@@ -444,8 +448,13 @@ public final class HybridWrappers {
                         yield view;
                     }
                     case "closeInventory" -> { sp.closeContainer(); yield null; }
-                    case "getScoreboard" -> MAIN_SCOREBOARD;
-                    case "setScoreboard" -> null;
+                    case "getScoreboard" -> PLAYER_BOARDS.getOrDefault(sp.getUUID(), MAIN_SCOREBOARD);
+                    case "setScoreboard" -> {
+                        if (args != null && args.length == 1 && args[0] instanceof Scoreboard sb) {
+                            assignPlayerScoreboard(sp, sb);
+                        }
+                        yield null;
+                    }
                     case "getPersistentDataContainer" -> HybridMetaAndData.getPlayerPdc(sp.getUUID());
                     case "getPlayerProfile" -> HybridMetaAndData.createPlayerProfile(sp.getUUID(), sp.getScoreboardName(), sp.getGameProfile());
                     case "setPlayerProfile" -> {
@@ -590,6 +599,11 @@ public final class HybridWrappers {
     public static void evictPlayer(UUID uuid) {
         PLAYER_CACHE.remove(uuid);
         NMS_PLAYER_CACHE.remove(uuid);
+        Scoreboard prev = PLAYER_BOARDS.remove(uuid);
+        if (prev != null) {
+            BoardState st = BOARD_STATES.get(prev);
+            if (st != null) st.viewers.remove(uuid);
+        }
     }
 
     private static String extractLegacyText(Object obj) {
@@ -977,7 +991,76 @@ public final class HybridWrappers {
         }
     }
 
-    private static final Scoreboard MAIN_SCOREBOARD = createScoreboard();
+    private static final Map<UUID, Scoreboard> PLAYER_BOARDS = new ConcurrentHashMap<>();
+    private static final Map<Scoreboard, BoardState> BOARD_STATES = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final Scoreboard MAIN_SCOREBOARD = createScoreboard(true);
+
+    private static final class BoardState {
+        final boolean isMain;
+        final net.minecraft.world.scores.Scoreboard localBoard = new net.minecraft.world.scores.Scoreboard();
+        final Set<UUID> viewers = ConcurrentHashMap.newKeySet();
+        final Map<String, Map<String, Integer>> cachedScores = new ConcurrentHashMap<>();
+        final Map<String, DisplaySlot> cachedDisplaySlots = new ConcurrentHashMap<>();
+
+        BoardState(boolean isMain) {
+            this.isMain = isMain;
+        }
+
+        net.minecraft.world.scores.Scoreboard mcBoard() {
+            return isMain && mcServerRef != null ? mcServerRef.getScoreboard() : localBoard;
+        }
+
+        void sendToViewers(net.minecraft.network.protocol.Packet<?> pkt) {
+            if (isMain || pkt == null) return;
+            for (UUID uid : viewers) {
+                ServerPlayer sp = NMS_PLAYER_CACHE.get(uid);
+                if (sp != null && !sp.hasDisconnected()) {
+                    sp.connection.send(pkt);
+                }
+            }
+        }
+    }
+
+    private static net.minecraft.world.scores.DisplaySlot toMcDisplaySlot(DisplaySlot ds) {
+        return switch (ds) {
+            case SIDEBAR -> net.minecraft.world.scores.DisplaySlot.SIDEBAR;
+            case BELOW_NAME -> net.minecraft.world.scores.DisplaySlot.BELOW_NAME;
+            case PLAYER_LIST -> net.minecraft.world.scores.DisplaySlot.LIST;
+            default -> net.minecraft.world.scores.DisplaySlot.SIDEBAR;
+        };
+    }
+
+    private static void assignPlayerScoreboard(ServerPlayer sp, Scoreboard newBoard) {
+        UUID uid = sp.getUUID();
+        Scoreboard prev = PLAYER_BOARDS.put(uid, newBoard);
+        if (prev != null && prev != newBoard) {
+            BoardState prevState = BOARD_STATES.get(prev);
+            if (prevState != null) {
+                prevState.viewers.remove(uid);
+                if (!prevState.isMain) {
+                    for (var obj : prevState.localBoard.getObjectives()) {
+                        sp.connection.send(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_REMOVE));
+                    }
+                }
+            }
+        }
+        BoardState state = BOARD_STATES.get(newBoard);
+        if (state != null && !state.isMain) {
+            state.viewers.add(uid);
+            for (var obj : state.localBoard.getObjectives()) {
+                sp.connection.send(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_ADD));
+                DisplaySlot ds = state.cachedDisplaySlots.get(obj.getName());
+                if (ds != null) {
+                    sp.connection.send(new ClientboundSetDisplayObjectivePacket(toMcDisplaySlot(ds), obj));
+                }
+                Map<String, Integer> map = state.cachedScores.get(obj.getName());
+                if (map != null) {
+                    map.forEach((entry, val) -> sp.connection.send(new ClientboundSetScorePacket(
+                            entry, obj.getName(), val, java.util.Optional.empty(), java.util.Optional.empty())));
+                }
+            }
+        }
+    }
 
     public static ScoreboardManager createScoreboardManager() {
         return (ScoreboardManager) Proxy.newProxyInstance(
@@ -985,23 +1068,24 @@ public final class HybridWrappers {
                 new Class<?>[]{ScoreboardManager.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getMainScoreboard" -> MAIN_SCOREBOARD;
-                    case "getNewScoreboard" -> createScoreboard();
+                    case "getNewScoreboard" -> createScoreboard(false);
                     default -> defaultReturn(method.getReturnType());
                 }
         );
     }
 
-    private static Scoreboard createScoreboard() {
+    private static Scoreboard createScoreboard(boolean isMain) {
+        BoardState state = new BoardState(isMain);
         Map<String, Objective> objectives = new ConcurrentHashMap<>();
         Map<String, Team> teams = new ConcurrentHashMap<>();
-        return (Scoreboard) Proxy.newProxyInstance(
+        Scoreboard sb = (Scoreboard) Proxy.newProxyInstance(
                 Scoreboard.class.getClassLoader(),
                 new Class<?>[]{Scoreboard.class},
                 (proxy, method, args) -> switch (method.getName()) {
                     case "registerNewObjective" -> {
                         String name = args != null && args.length >= 1 && args[0] instanceof String s ? s : "obj";
                         String display = args != null && args.length >= 3 && args[2] instanceof String s ? s : name;
-                        yield objectives.computeIfAbsent(name, n -> createObjective(n, display));
+                        yield objectives.computeIfAbsent(name, n -> createObjective(state, n, display));
                     }
                     case "getObjective" -> {
                         if (args != null && args.length == 1 && args[0] instanceof String s) {
@@ -1015,6 +1099,20 @@ public final class HybridWrappers {
                         yield null;
                     }
                     case "getObjectives", "getObjectivesByCriteria" -> new HashSet<>(objectives.values());
+                    case "resetScores" -> {
+                        if (args != null && args.length == 1) {
+                            String entry = args[0] instanceof OfflinePlayer op ? String.valueOf(op.getName()) : String.valueOf(args[0]);
+                            try {
+                                state.mcBoard().resetAllPlayerScores(net.minecraft.world.scores.ScoreHolder.forNameOnly(entry));
+                                state.cachedScores.forEach((objName, map) -> {
+                                    if (map.remove(entry) != null) {
+                                        state.sendToViewers(new ClientboundResetScorePacket(entry, objName));
+                                    }
+                                });
+                            } catch (Throwable ignored) {}
+                        }
+                        yield null;
+                    }
                     case "registerNewTeam" -> {
                         String name = args != null && args.length >= 1 && args[0] instanceof String s ? s : "team";
                         yield teams.computeIfAbsent(name, HybridWrappers::createTeam);
@@ -1043,21 +1141,22 @@ public final class HybridWrappers {
                     default -> defaultReturn(method.getReturnType());
                 }
         );
+        BOARD_STATES.put(sb, state);
+        return sb;
     }
 
-    private static Objective createObjective(String name, String initialDisplayName) {
+    private static Objective createObjective(BoardState state, String name, String initialDisplayName) {
         Map<String, Score> scores = new ConcurrentHashMap<>();
         AtomicReference<String> displayName = new AtomicReference<>(initialDisplayName);
         AtomicReference<DisplaySlot> displaySlot = new AtomicReference<>(null);
         try {
-            if (mcServerRef != null) {
-                var sb = mcServerRef.getScoreboard();
-                if (sb.getObjective(name) == null) {
-                    sb.addObjective(name, net.minecraft.world.scores.criteria.ObjectiveCriteria.DUMMY,
-                            Component.literal(initialDisplayName != null ? initialDisplayName : name),
-                            net.minecraft.world.scores.criteria.ObjectiveCriteria.RenderType.INTEGER,
-                            true, null);
-                }
+            var sb = state.mcBoard();
+            if (sb.getObjective(name) == null) {
+                var mcObj = sb.addObjective(name, net.minecraft.world.scores.criteria.ObjectiveCriteria.DUMMY,
+                        Component.literal(initialDisplayName != null ? initialDisplayName : name),
+                        net.minecraft.world.scores.criteria.ObjectiveCriteria.RenderType.INTEGER,
+                        true, null);
+                state.sendToViewers(new ClientboundSetObjectivePacket(mcObj, ClientboundSetObjectivePacket.METHOD_ADD));
             }
         } catch (Throwable ignored) {}
         return (Objective) Proxy.newProxyInstance(
@@ -1070,9 +1169,10 @@ public final class HybridWrappers {
                         if (args != null && args.length == 1 && args[0] instanceof String s) {
                             displayName.set(s);
                             try {
-                                if (mcServerRef != null) {
-                                    var obj = mcServerRef.getScoreboard().getObjective(name);
-                                    if (obj != null) obj.setDisplayName(Component.literal(s));
+                                var obj = state.mcBoard().getObjective(name);
+                                if (obj != null) {
+                                    obj.setDisplayName(Component.literal(s));
+                                    state.sendToViewers(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_CHANGE));
                                 }
                             } catch (Throwable ignored) {}
                         }
@@ -1082,19 +1182,15 @@ public final class HybridWrappers {
                     case "setDisplaySlot" -> {
                         DisplaySlot ds = args != null && args.length == 1 && args[0] instanceof DisplaySlot d ? d : null;
                         displaySlot.set(ds);
+                        if (ds != null) state.cachedDisplaySlots.put(name, ds);
+                        else state.cachedDisplaySlots.remove(name);
                         try {
-                            if (mcServerRef != null) {
-                                var sb = mcServerRef.getScoreboard();
-                                var obj = sb.getObjective(name);
-                                if (ds != null && obj != null) {
-                                    var mcSlot = switch (ds) {
-                                        case SIDEBAR -> net.minecraft.world.scores.DisplaySlot.SIDEBAR;
-                                        case BELOW_NAME -> net.minecraft.world.scores.DisplaySlot.BELOW_NAME;
-                                        case PLAYER_LIST -> net.minecraft.world.scores.DisplaySlot.LIST;
-                                        default -> net.minecraft.world.scores.DisplaySlot.SIDEBAR;
-                                    };
-                                    sb.setDisplayObjective(mcSlot, obj);
-                                }
+                            var sb = state.mcBoard();
+                            var obj = sb.getObjective(name);
+                            if (ds != null && obj != null) {
+                                var mcSlot = toMcDisplaySlot(ds);
+                                sb.setDisplayObjective(mcSlot, obj);
+                                state.sendToViewers(new ClientboundSetDisplayObjectivePacket(mcSlot, obj));
                             }
                         } catch (Throwable ignored) {}
                         yield null;
@@ -1103,14 +1199,17 @@ public final class HybridWrappers {
                         String entry = args != null && args.length == 1
                                 ? (args[0] instanceof OfflinePlayer op ? String.valueOf(op.getName()) : String.valueOf(args[0]))
                                 : "";
-                        yield scores.computeIfAbsent(entry, e -> createScore(name, e));
+                        yield scores.computeIfAbsent(entry, e -> createScore(state, name, e));
                     }
                     case "unregister" -> {
                         try {
-                            if (mcServerRef != null) {
-                                var sb = mcServerRef.getScoreboard();
-                                var obj = sb.getObjective(name);
-                                if (obj != null) sb.removeObjective(obj);
+                            var sb = state.mcBoard();
+                            var obj = sb.getObjective(name);
+                            if (obj != null) {
+                                state.sendToViewers(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_REMOVE));
+                                sb.removeObjective(obj);
+                                state.cachedScores.remove(name);
+                                state.cachedDisplaySlots.remove(name);
                             }
                         } catch (Throwable ignored) {}
                         yield null;
@@ -1123,7 +1222,7 @@ public final class HybridWrappers {
         );
     }
 
-    private static Score createScore(String objectiveName, String entry) {
+    private static Score createScore(BoardState state, String objectiveName, String entry) {
         AtomicInteger value = new AtomicInteger(0);
         return (Score) Proxy.newProxyInstance(
                 Score.class.getClassLoader(),
@@ -1135,13 +1234,14 @@ public final class HybridWrappers {
                         if (args != null && args.length == 1 && args[0] instanceof Number n) {
                             int v = n.intValue();
                             value.set(v);
+                            state.cachedScores.computeIfAbsent(objectiveName, k -> new ConcurrentHashMap<>()).put(entry, v);
                             try {
-                                if (mcServerRef != null) {
-                                    var sb = mcServerRef.getScoreboard();
-                                    var obj = sb.getObjective(objectiveName);
-                                    if (obj != null) {
-                                        sb.getOrCreatePlayerScore(net.minecraft.world.scores.ScoreHolder.forNameOnly(entry), obj).set(v);
-                                    }
+                                var sb = state.mcBoard();
+                                var obj = sb.getObjective(objectiveName);
+                                if (obj != null) {
+                                    sb.getOrCreatePlayerScore(net.minecraft.world.scores.ScoreHolder.forNameOnly(entry), obj).set(v);
+                                    state.sendToViewers(new ClientboundSetScorePacket(
+                                            entry, objectiveName, v, java.util.Optional.empty(), java.util.Optional.empty()));
                                 }
                             } catch (Throwable ignored) {}
                         }

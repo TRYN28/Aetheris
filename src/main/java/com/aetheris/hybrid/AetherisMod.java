@@ -1,5 +1,6 @@
 package com.aetheris.hybrid;
 
+import com.aetheris.hybrid.bukkit.AetherisSkinService;
 import com.aetheris.hybrid.bukkit.HybridServer;
 import com.aetheris.hybrid.bukkit.HybridWrappers;
 import com.mojang.brigadier.arguments.StringArgumentType;
@@ -74,6 +75,7 @@ public final class AetherisMod {
 
     private void onServerStarting(ServerStartingEvent event) {
         LOGGER.info("[Aetheris] Iniciando servidor hibrido Forge 26.3 + Bukkit/Paper...");
+        AetherisSkinService.initNotice();
         mcServer = event.getServer();
         hybridServer = new HybridServer(mcServer);
         hybridServer.loadAndEnablePlugins(new File("plugins"));
@@ -110,6 +112,7 @@ public final class AetherisMod {
     @SuppressWarnings("removal")
     private void onPlayerJoin(PlayerEvent.PlayerLoggedInEvent event) {
         if (hybridServer != null && event.getEntity() instanceof ServerPlayer sp) {
+            AetherisSkinService.onPlayerJoin(mcServer != null ? mcServer : sp.level().getServer(), sp);
             var bp = HybridWrappers.wrapPlayer(sp);
             hybridServer.getPluginManager().callEvent(new PlayerJoinEvent(bp, ""));
         }
@@ -252,6 +255,7 @@ public final class AetherisMod {
     }
 
     private void onRegisterCommands(RegisterCommandsEvent event) {
+        AetherisSkinService.registerCommand(event.getDispatcher());
         event.getDispatcher().register(
                 Commands.literal("bukkit")
                         .then(Commands.argument("cmd", StringArgumentType.greedyString())

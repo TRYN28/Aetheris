@@ -610,6 +610,7 @@ public final class HybridWrappers {
     public static void evictPlayer(UUID uuid) {
         PLAYER_CACHE.remove(uuid);
         NMS_PLAYER_CACHE.remove(uuid);
+        CLIENT_OBJECTIVES.remove(uuid);
         Scoreboard prev = PLAYER_BOARDS.remove(uuid);
         if (prev != null) {
             BoardState st = BOARD_STATES.get(prev);
@@ -1007,6 +1008,25 @@ public final class HybridWrappers {
     private static final Map<Scoreboard, BoardState> BOARD_STATES = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final Scoreboard MAIN_SCOREBOARD = createScoreboard(true);
 
+    private static final Map<UUID, Set<String>> CLIENT_OBJECTIVES = new ConcurrentHashMap<>();
+
+    private static void sendObjectiveAdd(ServerPlayer sp, net.minecraft.world.scores.Objective obj) {
+        if (sp == null || sp.hasDisconnected() || obj == null) return;
+        Set<String> known = CLIENT_OBJECTIVES.computeIfAbsent(sp.getUUID(), k -> ConcurrentHashMap.newKeySet());
+        int method = known.add(obj.getName())
+                ? ClientboundSetObjectivePacket.METHOD_ADD
+                : ClientboundSetObjectivePacket.METHOD_CHANGE;
+        sp.connection.send(new ClientboundSetObjectivePacket(obj, method));
+    }
+
+    private static void sendObjectiveRemove(ServerPlayer sp, net.minecraft.world.scores.Objective obj) {
+        if (sp == null || sp.hasDisconnected() || obj == null) return;
+        Set<String> known = CLIENT_OBJECTIVES.get(sp.getUUID());
+        if (known != null && known.remove(obj.getName())) {
+            sp.connection.send(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_REMOVE));
+        }
+    }
+
     private static final class BoardState {
         final boolean isMain;
         final net.minecraft.world.scores.Scoreboard localBoard = new net.minecraft.world.scores.Scoreboard();
@@ -1031,6 +1051,20 @@ public final class HybridWrappers {
                 }
             }
         }
+
+        void sendObjectiveAddToViewers(net.minecraft.world.scores.Objective obj) {
+            if (isMain || obj == null) return;
+            for (UUID uid : viewers) {
+                sendObjectiveAdd(NMS_PLAYER_CACHE.get(uid), obj);
+            }
+        }
+
+        void sendObjectiveRemoveToViewers(net.minecraft.world.scores.Objective obj) {
+            if (isMain || obj == null) return;
+            for (UUID uid : viewers) {
+                sendObjectiveRemove(NMS_PLAYER_CACHE.get(uid), obj);
+            }
+        }
     }
 
     private static net.minecraft.world.scores.DisplaySlot toMcDisplaySlot(DisplaySlot ds) {
@@ -1051,7 +1085,7 @@ public final class HybridWrappers {
                 prevState.viewers.remove(uid);
                 if (!prevState.isMain) {
                     for (var obj : prevState.localBoard.getObjectives()) {
-                        sp.connection.send(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_REMOVE));
+                        sendObjectiveRemove(sp, obj);
                     }
                 }
             }
@@ -1060,7 +1094,7 @@ public final class HybridWrappers {
         if (state != null && !state.isMain) {
             state.viewers.add(uid);
             for (var obj : state.localBoard.getObjectives()) {
-                sp.connection.send(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_ADD));
+                sendObjectiveAdd(sp, obj);
                 DisplaySlot ds = state.cachedDisplaySlots.get(obj.getName());
                 if (ds != null) {
                     sp.connection.send(new ClientboundSetDisplayObjectivePacket(toMcDisplaySlot(ds), obj));
@@ -1168,7 +1202,7 @@ public final class HybridWrappers {
                         Component.literal(initialDisplayName != null ? initialDisplayName : name),
                         net.minecraft.world.scores.criteria.ObjectiveCriteria.RenderType.INTEGER,
                         true, null);
-                state.sendToViewers(new ClientboundSetObjectivePacket(mcObj, ClientboundSetObjectivePacket.METHOD_ADD));
+                state.sendObjectiveAddToViewers(mcObj);
             }
         } catch (Throwable ignored) {}
         return (Objective) Proxy.newProxyInstance(
@@ -1218,7 +1252,7 @@ public final class HybridWrappers {
                             var sb = state.mcBoard();
                             var obj = sb.getObjective(name);
                             if (obj != null) {
-                                state.sendToViewers(new ClientboundSetObjectivePacket(obj, ClientboundSetObjectivePacket.METHOD_REMOVE));
+                                state.sendObjectiveRemoveToViewers(obj);
                                 sb.removeObjective(obj);
                                 state.cachedScores.remove(name);
                                 state.cachedDisplaySlots.remove(name);

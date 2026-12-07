@@ -1013,7 +1013,9 @@ public final class HybridWrappers {
     private static void sendObjectiveAdd(ServerPlayer sp, net.minecraft.world.scores.Objective obj) {
         if (sp == null || sp.hasDisconnected() || obj == null) return;
         Set<String> known = CLIENT_OBJECTIVES.computeIfAbsent(sp.getUUID(), k -> ConcurrentHashMap.newKeySet());
-        int method = known.add(obj.getName())
+        boolean existsInMainBoard = mcServerRef != null && mcServerRef.getScoreboard().getObjective(obj.getName()) != null;
+        boolean addedNew = known.add(obj.getName());
+        int method = (addedNew && !existsInMainBoard)
                 ? ClientboundSetObjectivePacket.METHOD_ADD
                 : ClientboundSetObjectivePacket.METHOD_CHANGE;
         sp.connection.send(new ClientboundSetObjectivePacket(obj, method));

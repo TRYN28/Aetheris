@@ -391,6 +391,7 @@ public final class HybridWrappers {
                             && Bukkit.dispatchCommand((CommandSender) proxy, cmd);
                     case "getInventory" -> wrapPlayerInventory(sp);
                     case "getEnderChest" -> wrapSimpleInventory(sp, 27);
+                    case "getScheduler" -> wrapEntityScheduler();
                     case "openInventory" -> {
                         Inventory targetInv = (args != null && args.length == 1 && args[0] instanceof Inventory inv)
                                 ? inv
@@ -927,6 +928,7 @@ public final class HybridWrappers {
                             }
                             if (args[0] instanceof org.bukkit.material.MaterialData md) {
                                 Material m = md.getItemType();
+                                if (m == null) yield Material.STONE;
                                 String clean = m.name().startsWith("LEGACY_") ? m.name().substring(7) : m.name();
                                 Material matched = Material.matchMaterial(clean);
                                 yield matched != null ? matched : Material.STONE;
@@ -1394,6 +1396,61 @@ public final class HybridWrappers {
                     case "first", "firstEmpty" -> -1;
                     case "iterator" -> Arrays.asList(new ItemStack[size]).listIterator();
                     default -> defaultReturn(method.getReturnType());
+                }
+        );
+    }
+
+    private static io.papermc.paper.threadedregions.scheduler.EntityScheduler wrapEntityScheduler() {
+        return (io.papermc.paper.threadedregions.scheduler.EntityScheduler) Proxy.newProxyInstance(
+                io.papermc.paper.threadedregions.scheduler.EntityScheduler.class.getClassLoader(),
+                new Class<?>[]{io.papermc.paper.threadedregions.scheduler.EntityScheduler.class},
+                (proxy, method, args) -> {
+                    String m = method.getName();
+                    if ("execute".equals(m) && args != null && args.length >= 4 && args[0] instanceof Plugin plugin && args[1] instanceof Runnable run) {
+                        long delay = args[3] instanceof Number n ? Math.max(0L, n.longValue()) : 0L;
+                        if (delay <= 0L) Bukkit.getScheduler().runTask(plugin, run);
+                        else Bukkit.getScheduler().runTaskLater(plugin, run, delay);
+                        return true;
+                    }
+                    if (("run".equals(m) || "runDelayed".equals(m) || "runAtFixedRate".equals(m))
+                            && args != null && args.length >= 2 && args[0] instanceof Plugin plugin) {
+                        @SuppressWarnings("unchecked")
+                        java.util.function.Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask> consumer =
+                                (java.util.function.Consumer<io.papermc.paper.threadedregions.scheduler.ScheduledTask>) args[1];
+                        final org.bukkit.scheduler.BukkitTask[] holder = new org.bukkit.scheduler.BukkitTask[1];
+                        final boolean repeating = "runAtFixedRate".equals(m);
+                        io.papermc.paper.threadedregions.scheduler.ScheduledTask st =
+                                (io.papermc.paper.threadedregions.scheduler.ScheduledTask) Proxy.newProxyInstance(
+                                        io.papermc.paper.threadedregions.scheduler.ScheduledTask.class.getClassLoader(),
+                                        new Class<?>[]{io.papermc.paper.threadedregions.scheduler.ScheduledTask.class},
+                                        (tp, tm, ta) -> switch (tm.getName()) {
+                                            case "getOwningPlugin" -> plugin;
+                                            case "isRepeatingTask" -> repeating;
+                                            case "isCancelled" -> holder[0] != null && holder[0].isCancelled();
+                                            case "cancel" -> {
+                                                if (holder[0] != null) holder[0].cancel();
+                                                yield io.papermc.paper.threadedregions.scheduler.ScheduledTask.CancelledState.CANCELLED_BY_CALLER;
+                                            }
+                                            case "getExecutionState" -> (holder[0] != null && holder[0].isCancelled())
+                                                    ? io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.CANCELLED
+                                                    : io.papermc.paper.threadedregions.scheduler.ScheduledTask.ExecutionState.IDLE;
+                                            default -> defaultReturn(tm.getReturnType());
+                                        }
+                                );
+                        Runnable runner = () -> { if (consumer != null) consumer.accept(st); };
+                        if ("run".equals(m)) {
+                            holder[0] = Bukkit.getScheduler().runTask(plugin, runner);
+                        } else if ("runDelayed".equals(m)) {
+                            long delay = args.length >= 4 && args[3] instanceof Number n ? Math.max(1L, n.longValue()) : 1L;
+                            holder[0] = Bukkit.getScheduler().runTaskLater(plugin, runner, delay);
+                        } else {
+                            long delay = args.length >= 4 && args[3] instanceof Number n ? Math.max(1L, n.longValue()) : 1L;
+                            long period = args.length >= 5 && args[4] instanceof Number n ? Math.max(1L, n.longValue()) : 1L;
+                            holder[0] = Bukkit.getScheduler().runTaskTimer(plugin, runner, delay, period);
+                        }
+                        return st;
+                    }
+                    return defaultReturn(method.getReturnType());
                 }
         );
     }

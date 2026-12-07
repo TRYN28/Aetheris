@@ -335,6 +335,7 @@ public final class AetherisSkinService {
                 ClientboundPlayerInfoRemovePacket removePacket = new ClientboundPlayerInfoRemovePacket(List.of(sp.getUUID()));
                 ClientboundPlayerInfoUpdatePacket addPacket = ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(sp));
                 for (ServerPlayer viewer : server.getPlayerList().getPlayers()) {
+                    if (viewer == sp || viewer.connection == null) continue;
                     viewer.connection.send(removePacket);
                     viewer.connection.send(addPacket);
                 }
